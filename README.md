@@ -12,7 +12,7 @@ https://github.com/simhacker/micropolis
 - コードを展開後、IDEで読み込み
 - ボードを選択（ESP32-8048S043の場合はESP32S3 dev Moduke)
 - OPIPSRAMを選択（ビットマップ展開するので必要です）
-- SDカードのルートに二つのPNGファイルをコピー
+- SDカードのルートに二つのPNGファイルをコピー（ファイル読めなくても内蔵のプロシージャルタイルで表示あり）
 - IDEからコンパイル＆転送
 
 # 遊び方
