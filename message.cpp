@@ -214,13 +214,13 @@ void MicropolisEngine::sendMessages() {
 
         case 35:
             if (pollutionAverage > 60) {
-                sendMessage(MESSAGE_HIGH_POLLUTION, -1, -1, true);
+                sendMessage(MESSAGE_HIGH_POLLUTION, pollutionMaxX, pollutionMaxY, true);
             }
             break;
 
         case 42:
             if (crimeAverage > 100) {
-                sendMessage(MESSAGE_HIGH_CRIME, -1, -1, true);
+                sendMessage(MESSAGE_HIGH_CRIME, crimeMaxX, crimeMaxY, true);
             }
             break;
 

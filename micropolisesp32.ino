@@ -43,7 +43,14 @@ int16_t lastBuiltTileX = -1;
 int16_t lastBuiltTileY = -1;
 
 // Minimap Window Geometry, Offscreen PSRAM Buffers & Unpowered Zone Blink
-enum MinimapMode : uint8_t { MINIMAP_NORMAL = 0, MINIMAP_TRAFFIC = 1, MINIMAP_POWER = 2 };
+enum MinimapMode : uint8_t {
+    MINIMAP_NORMAL    = 0,
+    MINIMAP_TRAFFIC   = 1,
+    MINIMAP_POWER     = 2,
+    MINIMAP_POLLUTION = 3,
+    MINIMAP_CRIME     = 4,
+    MINIMAP_FIRE      = 5
+};
 static constexpr int MINIMAP_W      = 244; // 2px border + 240px map (120x2) + 2px border
 static constexpr int MINIMAP_H      = 222; // 18px header + 2px gap + 200px map (100x2) + 2px border
 static constexpr int MINIMAP_X      = 800 - MINIMAP_W - 8; // 548
@@ -450,25 +457,52 @@ static void rebuildMinimapBase() {
     minimapBaseSprite.setTextSize(1);
     minimapBaseSprite.setTextColor(TCOL_WHITE, 0x2965);
     minimapBaseSprite.setCursor(6, 5);
-    const char* mapTitle = "CITY RADAR";
-    if (minimapMode == MINIMAP_TRAFFIC) mapTitle = "TRAFFIC MAP";
-    else if (minimapMode == MINIMAP_POWER) mapTitle = "POWER GRID";
+    const char* mapTitle = "RADAR";
+    if (minimapMode == MINIMAP_TRAFFIC)        mapTitle = "TRAFFIC";
+    else if (minimapMode == MINIMAP_POWER)     mapTitle = "POWER";
+    else if (minimapMode == MINIMAP_POLLUTION) mapTitle = "POLLUTE";
+    else if (minimapMode == MINIMAP_CRIME)     mapTitle = "CRIME";
+    else if (minimapMode == MINIMAP_FIRE)      mapTitle = "FIRE";
     minimapBaseSprite.print(mapTitle);
+
+    // Fire coverage overlay toggle button [FIR]
+    uint16_t firBg = (minimapMode == MINIMAP_FIRE) ? 0xD800 : 0x4208;
+    minimapBaseSprite.fillRect(MINIMAP_W - 169, 2, 28, 14, firBg);
+    minimapBaseSprite.drawRect(MINIMAP_W - 169, 2, 28, 14, TCOL_WHITE);
+    minimapBaseSprite.setTextColor(TCOL_WHITE, firBg);
+    minimapBaseSprite.setCursor(MINIMAP_W - 164, 5);
+    minimapBaseSprite.print("FIR");
+
+    // Crime overlay toggle button [CRM]
+    uint16_t crmBg = (minimapMode == MINIMAP_CRIME) ? 0xB800 : 0x4208;
+    minimapBaseSprite.fillRect(MINIMAP_W - 139, 2, 28, 14, crmBg);
+    minimapBaseSprite.drawRect(MINIMAP_W - 139, 2, 28, 14, TCOL_WHITE);
+    minimapBaseSprite.setTextColor(TCOL_WHITE, crmBg);
+    minimapBaseSprite.setCursor(MINIMAP_W - 134, 5);
+    minimapBaseSprite.print("CRM");
+
+    // Pollution overlay toggle button [POL]
+    uint16_t polBg = (minimapMode == MINIMAP_POLLUTION) ? 0xA814 : 0x4208;
+    minimapBaseSprite.fillRect(MINIMAP_W - 109, 2, 28, 14, polBg);
+    minimapBaseSprite.drawRect(MINIMAP_W - 109, 2, 28, 14, TCOL_WHITE);
+    minimapBaseSprite.setTextColor(TCOL_WHITE, polBg);
+    minimapBaseSprite.setCursor(MINIMAP_W - 104, 5);
+    minimapBaseSprite.print("POL");
 
     // Traffic overlay toggle button [TRF]
     uint16_t trfBg = (minimapMode == MINIMAP_TRAFFIC) ? 0xD320 : 0x4208;
-    minimapBaseSprite.fillRect(MINIMAP_W - 96, 2, 34, 14, trfBg);
-    minimapBaseSprite.drawRect(MINIMAP_W - 96, 2, 34, 14, TCOL_WHITE);
+    minimapBaseSprite.fillRect(MINIMAP_W - 79, 2, 28, 14, trfBg);
+    minimapBaseSprite.drawRect(MINIMAP_W - 79, 2, 28, 14, TCOL_WHITE);
     minimapBaseSprite.setTextColor(TCOL_WHITE, trfBg);
-    minimapBaseSprite.setCursor(MINIMAP_W - 91, 5);
+    minimapBaseSprite.setCursor(MINIMAP_W - 74, 5);
     minimapBaseSprite.print("TRF");
 
     // Power grid overlay toggle button [PWR]
     uint16_t pwrBg = (minimapMode == MINIMAP_POWER) ? 0xC500 : 0x4208;
-    minimapBaseSprite.fillRect(MINIMAP_W - 58, 2, 36, 14, pwrBg);
-    minimapBaseSprite.drawRect(MINIMAP_W - 58, 2, 36, 14, TCOL_WHITE);
+    minimapBaseSprite.fillRect(MINIMAP_W - 49, 2, 28, 14, pwrBg);
+    minimapBaseSprite.drawRect(MINIMAP_W - 49, 2, 28, 14, TCOL_WHITE);
     minimapBaseSprite.setTextColor(TCOL_WHITE, pwrBg);
-    minimapBaseSprite.setCursor(MINIMAP_W - 53, 5);
+    minimapBaseSprite.setCursor(MINIMAP_W - 44, 5);
     minimapBaseSprite.print("PWR");
 
     // Close button [X]
@@ -493,6 +527,47 @@ static void rebuildMinimapBase() {
                 else if (isWater(tid)) col = 0x08B2;    // Dim Water
                 else if (isRoad(tid) || isRail(tid)) col = 0x4208; // Empty Road/Rail
                 else                 col = 0x10A2;      // Dim Land
+            } else if (minimapMode == MINIMAP_POLLUTION) {
+                uint8_t pol = engine.getPollutionDensity(x, y);
+                if (pol >= 160)      col = 0xF810;      // Severe Toxic Magenta-Red
+                else if (pol >= 110) col = 0xF800;      // Heavy Pollution Red
+                else if (pol >= 60)  col = 0xFD20;      // High Pollution Orange
+                else if (pol >= 25)  col = 0xFFE0;      // Moderate Pollution Yellow
+                else if (pol >= 8)   col = 0x87E0;      // Light Trace Green-Yellow
+                else if (isWater(tid)) col = 0x08B2;    // Dim Water
+                else if (isRoad(tid) || isRail(tid)) col = 0x4208; // Dim Road/Rail
+                else                 col = 0x10A2;      // Clean Land
+            } else if (minimapMode == MINIMAP_CRIME) {
+                if (tid >= POLICESTBASE && tid < POLICESTBASE + 9) {
+                    col = 0x05FF;                       // Police Station Cyan-Blue
+                } else {
+                    uint8_t crm = engine.getCrimeDensity(x, y);
+                    if (crm >= 180)      col = 0xF810;  // Severe Crime Magenta-Red
+                    else if (crm >= 130) col = 0xF800;  // High Crime Red
+                    else if (crm >= 80)  col = 0xFD20;  // Elevated Crime Orange
+                    else if (crm >= 40)  col = 0xFFE0;  // Moderate Crime Yellow
+                    else if (crm >= 10)  col = 0x87E0;  // Low Crime Green-Yellow
+                    else if (isWater(tid)) col = 0x08B2;// Dim Water
+                    else if (engine.getPoliceCoverage(x, y) >= 40) col = 0x0190; // Policed Safe Zone Tint
+                    else if (isRoad(tid) || isRail(tid)) col = 0x4208;           // Dim Road/Rail
+                    else                 col = 0x10A2;  // Clean Land
+                }
+            } else if (minimapMode == MINIMAP_FIRE) {
+                if (tid >= FIREBASE && tid <= LASTFIRE) {
+                    col = unpoweredBlinkOn ? 0xFFE0 : 0xF800; // Blinking Active Fire Alert
+                } else if (tid >= FIRESTBASE && tid < FIRESTBASE + 9) {
+                    col = 0xF800;                             // Fire Station Bright Red
+                } else if (isWater(tid)) {
+                    col = 0x08B2;                             // Dim Water
+                } else {
+                    uint8_t cov = engine.getFireCoverage(x, y);
+                    if (cov > 100)       col = 0x07E0;        // Full Coverage (Rate=1) Green
+                    else if (cov > 20)   col = 0x05B0;        // Strong Coverage (Rate=2) Teal
+                    else if (cov > 0)    col = 0x02F4;        // Edge Coverage (Rate=3) Blue-Teal
+                    else if ((raw & BURNBIT) && tid >= ROADBASE) col = 0x38A0; // Unprotected Building
+                    else if (isRoad(tid) || isRail(tid)) col = 0x4208;         // Dim Road/Rail
+                    else                 col = 0x10A2;        // Unprotected Open Land
+                }
             } else if (minimapMode == MINIMAP_POWER) {
                 bool isPwr = (raw & PWRBIT) != 0;
                 bool isZ = (raw & ZONEBIT) != 0;
@@ -1080,8 +1155,8 @@ static bool saveScreenshotToSD() {
     if (!pngData || pngLen == 0) {
         Serial.println("[Screenshot] lcd.createPng() failed (insufficient PSRAM/heap).");
         if (pngData) {
-//            releaseCreatedPng(lcd, pngData, 0);
-            lcd.releasePngMemory();
+            //releaseCreatedPng(lcd, pngData, 0);
+            free(pngData);
         }
         showScreenshotBadge("ERR", 0xE945, TCOL_WHITE);
         delay(350);
@@ -1244,16 +1319,43 @@ void handleTouch() {
         if (tx >= MINIMAP_X && tx <= MINIMAP_X + MINIMAP_W &&
             ty >= MINIMAP_Y && ty <= MINIMAP_Y + MINIMAP_H) {
             // Check close button [X]
-            if (tx >= MINIMAP_X + MINIMAP_W - 22 && ty <= MINIMAP_Y + MINIMAP_MAP_OY) {
+            if (tx >= MINIMAP_X + MINIMAP_W - 20 && ty <= MINIMAP_Y + MINIMAP_MAP_OY) {
                 showMinimap = false;
                 renderHUD();
                 renderViewport();
                 isTouching = true;
                 return;
             }
+            // Check fire coverage overlay toggle button [FIR]
+            if (!isTouching && tx >= MINIMAP_X + MINIMAP_W - 170 &&
+                tx < MINIMAP_X + MINIMAP_W - 140 && ty <= MINIMAP_Y + MINIMAP_MAP_OY) {
+                minimapMode = (minimapMode == MINIMAP_FIRE) ? MINIMAP_NORMAL : MINIMAP_FIRE;
+                minimapBaseDirty = true;
+                renderMinimap(true);
+                isTouching = true;
+                return;
+            }
+            // Check crime overlay toggle button [CRM]
+            if (!isTouching && tx >= MINIMAP_X + MINIMAP_W - 140 &&
+                tx < MINIMAP_X + MINIMAP_W - 110 && ty <= MINIMAP_Y + MINIMAP_MAP_OY) {
+                minimapMode = (minimapMode == MINIMAP_CRIME) ? MINIMAP_NORMAL : MINIMAP_CRIME;
+                minimapBaseDirty = true;
+                renderMinimap(true);
+                isTouching = true;
+                return;
+            }
+            // Check pollution overlay toggle button [POL]
+            if (!isTouching && tx >= MINIMAP_X + MINIMAP_W - 110 &&
+                tx < MINIMAP_X + MINIMAP_W - 80 && ty <= MINIMAP_Y + MINIMAP_MAP_OY) {
+                minimapMode = (minimapMode == MINIMAP_POLLUTION) ? MINIMAP_NORMAL : MINIMAP_POLLUTION;
+                minimapBaseDirty = true;
+                renderMinimap(true);
+                isTouching = true;
+                return;
+            }
             // Check traffic overlay toggle button [TRF]
-            if (!isTouching && tx >= MINIMAP_X + MINIMAP_W - 98 &&
-                tx < MINIMAP_X + MINIMAP_W - 60 && ty <= MINIMAP_Y + MINIMAP_MAP_OY) {
+            if (!isTouching && tx >= MINIMAP_X + MINIMAP_W - 80 &&
+                tx < MINIMAP_X + MINIMAP_W - 50 && ty <= MINIMAP_Y + MINIMAP_MAP_OY) {
                 minimapMode = (minimapMode == MINIMAP_TRAFFIC) ? MINIMAP_NORMAL : MINIMAP_TRAFFIC;
                 minimapBaseDirty = true;
                 renderMinimap(true);
@@ -1261,8 +1363,8 @@ void handleTouch() {
                 return;
             }
             // Check power grid overlay toggle button [PWR]
-            if (!isTouching && tx >= MINIMAP_X + MINIMAP_W - 60 &&
-                tx < MINIMAP_X + MINIMAP_W - 22 && ty <= MINIMAP_Y + MINIMAP_MAP_OY) {
+            if (!isTouching && tx >= MINIMAP_X + MINIMAP_W - 50 &&
+                tx < MINIMAP_X + MINIMAP_W - 20 && ty <= MINIMAP_Y + MINIMAP_MAP_OY) {
                 minimapMode = (minimapMode == MINIMAP_POWER) ? MINIMAP_NORMAL : MINIMAP_POWER;
                 minimapBaseDirty = true;
                 renderMinimap(true);
@@ -1396,7 +1498,7 @@ void setup() {
     lcd.setTextSize(1);
     lcd.setTextColor(TCOL_WHITE, TCOL_BLACK);
     lcd.setCursor(220, 230);
-    lcd.print("SimCity Classic for CYD ESP32-8048S043");
+    lcd.print("Micropolis for CYD ESP32-8048S043");
     lcd.setCursor(260, 255);
     lcd.print("Initializing Engine & PSRAM...");
 
@@ -1490,7 +1592,8 @@ void loop() {
     bool blinkChanged = (blinkNow != unpoweredBlinkOn);
     if (blinkChanged) {
         unpoweredBlinkOn = blinkNow;
-        if (showMinimap && minimapMode == MINIMAP_POWER) {
+        if (showMinimap && (minimapMode == MINIMAP_POWER ||
+                            (minimapMode == MINIMAP_FIRE && engine.getFirePop() > 0))) {
             minimapBaseDirty = true;
         }
     }

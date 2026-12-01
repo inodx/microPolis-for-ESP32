@@ -38,8 +38,8 @@ int16_t MicropolisEngine::simRandom16Signed() {
 void MicropolisEngine::reset() {
     memset(map, 0, sizeof(map));
     memset(trafficDensityMap, 0, sizeof(trafficDensityMap));
-    memset(pollutionMem, 0, sizeof(pollutionMem));
-    memset(crimeMem, 0, sizeof(crimeMem));
+    memset(pollutionDensityMap, 0, sizeof(pollutionDensityMap));
+    memset(crimeRateMap, 0, sizeof(crimeRateMap));
     memset(landValueMem, 128, sizeof(landValueMem));
     memset(popDensityMem, 0, sizeof(popDensityMem));
     memset(fireStMap, 0, sizeof(fireStMap));
@@ -73,16 +73,22 @@ void MicropolisEngine::reset() {
     railTotal = 0;
     fireStationPop = 0;
     policeStationPop = 0;
+    firePop = 0;
     poweredZoneCount = 0;
     unpoweredZoneCount = 0;
     scanRoadTotal = 0;
     scanRailTotal = 0;
     scanFireStationPop = 0;
     scanPoliceStationPop = 0;
+    scanFirePop = 0;
     scanPoweredZoneCount = 0;
     scanUnpoweredZoneCount = 0;
     pollutionAverage = 0;
+    pollutionMaxX = -1;
+    pollutionMaxY = -1;
     crimeAverage = 0;
+    crimeMaxX = -1;
+    crimeMaxY = -1;
     landValueAverage = 128;
     cityPopLast = 0;
     categoryLast = 0;
@@ -156,9 +162,11 @@ void MicropolisEngine::initNewCity(uint32_t seed) {
     reset();
     seedRandom(seed);
     generateTerrain(seed);
+    doPollutionScan();
     updatePopDensity();
     updateLandValueAndComRate();
     doPowerScan();
+    doCrimeScan();
     updateValves();
     sendMessage(MESSAGE_STARTED_NEW_CITY);
 }
@@ -431,8 +439,9 @@ void MicropolisEngine::updateValves() {
     if (nextResValve > 2000) nextResValve = 2000;
     if (nextResValve < -2000) nextResValve = -2000;
 
-    // Without a powered stadium, residential growth caps out once normResPop > 50
-    bool resCap = (stadiumPop == 0 && normResPop > 50.0f);
+    // Without a powered stadium, residential growth caps at 0 once resPop > 500
+    // (Matches canonical Micropolis message.cpp case 26 & simulate.cpp setValves)
+    bool resCap = (stadiumPop == 0 && stats.resPop > 500);
     if (resCap && nextResValve > 0) {
         nextResValve = 0;
     }
@@ -442,12 +451,6 @@ void MicropolisEngine::updateValves() {
     float internalMarket = (normResPop + (float)stats.comPop + (float)stats.indPop) / 3.7f;
     float projectedComPop = internalMarket * laborBase;
     if (projectedComPop < 1.0f) projectedComPop = 1.0f;
-
-    // Without a powered airport, commercial demand caps out above comPopMax (50)
-    float comPopMax = (airportPop > 0) ? 10000.0f : 50.0f;
-    if (projectedComPop > comPopMax) {
-        projectedComPop = comPopMax;
-    }
 
     float comRatio = (stats.comPop > 0)
                      ? (projectedComPop / (float)stats.comPop)
@@ -459,6 +462,12 @@ void MicropolisEngine::updateValves() {
     int32_t nextComValve = (int32_t)stats.comValve + cDelta;
     if (nextComValve > 1500) nextComValve = 1500;
     if (nextComValve < -1500) nextComValve = -1500;
+
+    // Without a powered airport, commercial growth caps at 0 once comPop > 100
+    bool comCap = (airportPop == 0 && stats.comPop > 100);
+    if (comCap && nextComValve > 0) {
+        nextComValve = 0;
+    }
     stats.comValve = (int16_t)nextComValve;
 
     // 3. Industrial Valve (Canonical Micropolis setValves: [-1500..+1500])
@@ -466,12 +475,6 @@ void MicropolisEngine::updateValves() {
     float projectedIndPop = (float)stats.indPop * laborBase * kExtMarketParamTable[gameLevel];
     if (projectedIndPop < extMarket + 1.0f) {
         projectedIndPop = extMarket + 1.0f;
-    }
-
-    // Without a powered seaport, industrial demand caps out above indPopMax (20)
-    float indPopMax = (seaportPop > 0) ? 10000.0f : 20.0f;
-    if (projectedIndPop > indPopMax) {
-        projectedIndPop = indPopMax;
     }
 
     float indRatio = (stats.indPop > 0)
@@ -484,6 +487,12 @@ void MicropolisEngine::updateValves() {
     int32_t nextIndValve = (int32_t)stats.indValve + iDelta;
     if (nextIndValve > 1500) nextIndValve = 1500;
     if (nextIndValve < -1500) nextIndValve = -1500;
+
+    // Without a powered seaport, industrial growth caps at 0 once indPop > 70
+    bool indCap = (seaportPop == 0 && stats.indPop > 70);
+    if (indCap && nextIndValve > 0) {
+        nextIndValve = 0;
+    }
     stats.indValve = (int16_t)nextIndValve;
 }
 
@@ -687,6 +696,344 @@ void MicropolisEngine::connectZonePerimeterWires(int16_t x, int16_t y, int16_t w
 }
 
 // -----------------------------------------------------------------------------
+// Pollution Map Scanner (Canonical Micropolis scan.cpp / s_scan.c, 60 x 50)
+// -----------------------------------------------------------------------------
+int16_t MicropolisEngine::getPollutionValue(uint16_t tid) {
+    if (tid < POWERBASE) {
+        if (tid >= HTRFBASE) return 75;                   // Heavy traffic road (144..206)
+        if (tid >= LTRFBASE) return 50;                   // Light traffic road (80..143)
+        if (tid >= FIREBASE) return 90;                   // Active fire (56..63)
+        if (tid >= RADTILE && tid <= RADTILE + 3) return 255; // Radioactive tile (52..55)
+        return 0;
+    }
+
+    // Developed industrial zones (621..692) and industrial smokestack animations (852..915)
+    if ((tid >= IZB - 4 && tid <= LASTIND) ||
+        (tid >= SMOKEBASE && tid <= LASTSMOKE) ||
+        (tid >= INDSMOKE_EXT && tid <= LASTINDSMOKE)) {
+        return 50;
+    }
+
+    // Seaport (693..708), Airport (709..744), Coal Power Plant (745..760 & coal smoke 916..931)
+    if ((tid >= PORTBASE && tid <= LASTPOWERPLANT) ||
+        (tid >= COALSMOKE1 && tid <= LASTCOALSMOKE)) {
+        return 50;
+    }
+
+    return 0; // Nuclear power, parks, residential, commercial, civic -> 0
+}
+
+void MicropolisEngine::doPollutionScan() {
+    static uint8_t polTemp1[WORLD_Y_2][WORLD_X_2];
+    static uint8_t polTemp2[WORLD_Y_2][WORLD_X_2];
+
+    // Pass 1: Stateless per-tile pollution accumulation into 2x2 blocks (60 x 50)
+    for (int py = 0; py < WORLD_Y_2; py++) {
+        int wy0 = py * 2;
+        for (int px = 0; px < WORLD_X_2; px++) {
+            int wx0 = px * 2;
+            int32_t p = 0;
+            p += getPollutionValue(map[wy0][wx0] & TILE_MASK);
+            p += getPollutionValue(map[wy0][wx0 + 1] & TILE_MASK);
+            p += getPollutionValue(map[wy0 + 1][wx0] & TILE_MASK);
+            p += getPollutionValue(map[wy0 + 1][wx0 + 1] & TILE_MASK);
+            if (p > 255) p = 255;
+            polTemp1[py][px] = (uint8_t)p;
+        }
+    }
+
+    // Pass 2: First spatial diffusion pass (canonical s_scan.c doSmooth1: (edge + center) >> 2)
+    for (int py = 0; py < WORLD_Y_2; py++) {
+        for (int px = 0; px < WORLD_X_2; px++) {
+            int32_t edge = (int32_t)polTemp1[py][px];
+            if (px > 0)              edge += polTemp1[py][px - 1];
+            if (px < WORLD_X_2 - 1)  edge += polTemp1[py][px + 1];
+            if (py > 0)              edge += polTemp1[py - 1][px];
+            if (py < WORLD_Y_2 - 1)  edge += polTemp1[py + 1][px];
+            int32_t val = edge >> 2;
+            if (val > 255) val = 255;
+            polTemp2[py][px] = (uint8_t)val;
+        }
+    }
+
+    // Pass 3: Second diffusion pass (canonical s_scan.c doSmooth2: (edge + center) >> 2)
+    // Simultaneously compute pollutionAverage and hotspot (pollutionMaxX, pollutionMaxY)
+    int32_t polSum = 0;
+    int32_t polCnt = 0;
+    int32_t polMax = 0;
+    pollutionMaxX = -1;
+    pollutionMaxY = -1;
+
+    for (int py = 0; py < WORLD_Y_2; py++) {
+        for (int px = 0; px < WORLD_X_2; px++) {
+            int32_t edge = (int32_t)polTemp2[py][px];
+            if (px > 0)              edge += polTemp2[py][px - 1];
+            if (px < WORLD_X_2 - 1)  edge += polTemp2[py][px + 1];
+            if (py > 0)              edge += polTemp2[py - 1][px];
+            if (py < WORLD_Y_2 - 1)  edge += polTemp2[py + 1][px];
+            int32_t val = edge >> 2;
+            if (val > 255) val = 255;
+            pollutionDensityMap[py][px] = (uint8_t)val;
+
+            if (val > 0) {
+                polSum += val;
+                polCnt++;
+                if (val > polMax || (val == polMax && simRandom(4) == 0)) {
+                    polMax = val;
+                    pollutionMaxX = (int16_t)(px * 2);
+                    pollutionMaxY = (int16_t)(py * 2);
+                }
+            }
+        }
+    }
+
+    pollutionAverage = (polCnt > 0) ? (int16_t)(polSum / polCnt) : 0;
+}
+
+// -----------------------------------------------------------------------------
+// Crime & Police Coverage Scanner (Canonical Micropolis scan.cpp crimeScan)
+// -----------------------------------------------------------------------------
+void MicropolisEngine::doCrimeScan() {
+    int16_t polA[SUB_Y + 1][SUB_X + 1];
+    int16_t polB[SUB_Y + 1][SUB_X + 1];
+    memset(polA, 0, sizeof(polA));
+    memset(polB, 0, sizeof(polB));
+
+    // 1. Seed police influence from active police stations scaled by policeEffect (0..1000)
+    //    Canonical Micropolis zone.cpp: unpowered halves effect; no perimeter road halves again
+    for (int y = 0; y < WORLD_Y; y++) {
+        for (int x = 0; x < WORLD_X; x++) {
+            uint16_t raw = map[y][x];
+            if ((raw & ZONEBIT) == 0) continue;
+            uint16_t tid = raw & TILE_MASK;
+            if (tid == POLICESTATION || tid == POLICESTBASE) {
+                bool powered = (raw & PWRBIT) != 0;
+                int32_t strength = powered ? (int32_t)policeEffect : ((int32_t)policeEffect >> 1);
+                int16_t rx = (int16_t)x;
+                int16_t ry = (int16_t)y;
+                if (!findPerimeterRoad(rx, ry)) {
+                    strength >>= 1;
+                }
+                int32_t scaled = strength >> 1; // 0..500 pre-smooth -> ~250 core, ~125 adjacent 8x8
+                int sx = x >> 3;
+                int sy = y >> 3;
+                int32_t cur = (int32_t)polA[sy][sx] + scaled;
+                if (cur > 1000) cur = 1000;
+                polA[sy][sx] = (int16_t)cur;
+            }
+        }
+    }
+
+    // 2. Two-pass spatial diffusion for police coverage radius (~16-24 tiles)
+    for (int sy = 0; sy <= SUB_Y; sy++) {
+        for (int sx = 0; sx <= SUB_X; sx++) {
+            int32_t acc = (int32_t)polA[sy][sx] * 2;
+            if (sx > 0)      acc += polA[sy][sx - 1];
+            if (sx < SUB_X)  acc += polA[sy][sx + 1];
+            if (sy > 0)      acc += polA[sy - 1][sx];
+            if (sy < SUB_Y)  acc += polA[sy + 1][sx];
+            polB[sy][sx] = (int16_t)(acc >> 2);
+        }
+    }
+    for (int sy = 0; sy <= SUB_Y; sy++) {
+        for (int sx = 0; sx <= SUB_X; sx++) {
+            int32_t acc = (int32_t)polB[sy][sx] * 2;
+            if (sx > 0)      acc += polB[sy][sx - 1];
+            if (sx < SUB_X)  acc += polB[sy][sx + 1];
+            if (sy > 0)      acc += polB[sy - 1][sx];
+            if (sy < SUB_Y)  acc += polB[sy + 1][sx];
+            int32_t v = acc >> 2;
+            if (v > 255) v = 255;
+            policeMap[sy][sx] = (uint8_t)v;
+        }
+    }
+
+    // 3. Compute 60x50 (2x2-tile) crime rate map matching canonical Micropolis crimeScan():
+    //    z = clamp(min(128 - landValue + popDensity, 300) - policeCoverage, 0, 250)
+    //    Evaluated on all 2x2 cells with constructed tiles (tid >= ROADBASE);
+    //    crimeAverage denominator includes policed cells reduced to 0.
+    int32_t crSum = 0;
+    int32_t crCnt = 0;
+    int32_t crMax = 0;
+    crimeMaxX = -1;
+    crimeMaxY = -1;
+
+    for (int py = 0; py < WORLD_Y_2; py++) {
+        int wy0 = py << 1;
+        int sy  = py >> 2;
+        for (int px = 0; px < WORLD_X_2; px++) {
+            int wx0 = px << 1;
+            bool hasConstructed = false;
+            for (int dy = 0; dy < 2 && !hasConstructed; dy++) {
+                for (int dx = 0; dx < 2; dx++) {
+                    uint16_t tid = map[wy0 + dy][wx0 + dx] & TILE_MASK;
+                    if (tid >= ROADBASE) {
+                        hasConstructed = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!hasConstructed) {
+                crimeRateMap[py][px] = 0;
+                continue;
+            }
+
+            int sx = px >> 2;
+            int32_t lv = (int32_t)landValueMem[sy][sx];
+            if (lv <= 0) {
+                crimeRateMap[py][px] = 0;
+                continue;
+            }
+
+            crCnt++;
+            int32_t z = (128 - lv) + (int32_t)popDensityMem[sy][sx];
+            if (z > 300) z = 300;
+            z -= (int32_t)policeMap[sy][sx];
+            if (z < 0) z = 0;
+            if (z > 250) z = 250;
+            crimeRateMap[py][px] = (uint8_t)z;
+            crSum += z;
+
+            if (z > 0 && (z > crMax || (z == crMax && simRandom(4) == 0))) {
+                crMax = z;
+                crimeMaxX = (int16_t)wx0;
+                crimeMaxY = (int16_t)wy0;
+            }
+        }
+    }
+
+    crimeAverage = (crCnt > 0) ? (int16_t)(crSum / crCnt) : 0;
+}
+
+// -----------------------------------------------------------------------------
+// Fire Station Coverage Scanner (Canonical Micropolis scan.cpp fireAnalysis)
+// -----------------------------------------------------------------------------
+void MicropolisEngine::doFireScan() {
+    int16_t firA[SUB_Y + 1][SUB_X + 1];
+    int16_t firB[SUB_Y + 1][SUB_X + 1];
+    memset(firA, 0, sizeof(firA));
+    memset(firB, 0, sizeof(firB));
+
+    // 1. Seed fire station influence scaled by fireEffect (0..1000)
+    //    Canonical Micropolis zone.cpp: unpowered halves effect; no perimeter road halves again
+    for (int y = 0; y < WORLD_Y; y++) {
+        for (int x = 0; x < WORLD_X; x++) {
+            uint16_t raw = map[y][x];
+            if ((raw & ZONEBIT) == 0) continue;
+            uint16_t tid = raw & TILE_MASK;
+            if (tid == FIRESTATION || tid == FIRESTBASE) {
+                bool powered = (raw & PWRBIT) != 0;
+                int32_t strength = powered ? (int32_t)fireEffect : ((int32_t)fireEffect >> 1);
+                int16_t rx = (int16_t)x;
+                int16_t ry = (int16_t)y;
+                if (!findPerimeterRoad(rx, ry)) {
+                    strength >>= 1;
+                }
+                int32_t scaled = strength >> 1; // 0..500 pre-smooth -> ~250 core, ~125 adjacent 8x8
+                int sx = x >> 3;
+                int sy = y >> 3;
+                int32_t cur = (int32_t)firA[sy][sx] + scaled;
+                if (cur > 1000) cur = 1000;
+                firA[sy][sx] = (int16_t)cur;
+            }
+        }
+    }
+
+    // 2. Two-pass spatial diffusion for fire station coverage radius (~16-24 tiles)
+    for (int sy = 0; sy <= SUB_Y; sy++) {
+        for (int sx = 0; sx <= SUB_X; sx++) {
+            int32_t acc = (int32_t)firA[sy][sx] * 2;
+            if (sx > 0)      acc += firA[sy][sx - 1];
+            if (sx < SUB_X)  acc += firA[sy][sx + 1];
+            if (sy > 0)      acc += firA[sy - 1][sx];
+            if (sy < SUB_Y)  acc += firA[sy + 1][sx];
+            firB[sy][sx] = (int16_t)(acc >> 2);
+        }
+    }
+    for (int sy = 0; sy <= SUB_Y; sy++) {
+        for (int sx = 0; sx <= SUB_X; sx++) {
+            int32_t acc = (int32_t)firB[sy][sx] * 2;
+            if (sx > 0)      acc += firB[sy][sx - 1];
+            if (sx < SUB_X)  acc += firB[sy][sx + 1];
+            if (sy > 0)      acc += firB[sy - 1][sx];
+            if (sy < SUB_Y)  acc += firB[sy + 1][sx];
+            int32_t v = acc >> 2;
+            if (v > 255) v = 255;
+            fireStMap[sy][sx] = (uint8_t)v;
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Active Fire Spread & Suppression (Canonical Micropolis s_sim.c DoFire / FireZone)
+// -----------------------------------------------------------------------------
+void MicropolisEngine::fireZone(int16_t x, int16_t y, uint16_t tile) {
+    incRateOfGrowth(x, y, -20);
+
+    uint16_t tid = tile & TILE_MASK;
+    int endD = 1;
+    if (tid == AIRPORT || tid == AIRPORTBASE) {
+        endD = 4;
+    } else if (tid == POWERPLANT || tid == COALBASE ||
+               tid == NUCLEAR || tid == NUCLEARBASE ||
+               tid == STADIUM || tid == FULLSTADIUM || tid == STADIUMBASE ||
+               tid == PORT || tid == PORTBASE) {
+        endD = 2;
+    }
+
+    for (int dy = -1; dy <= endD; dy++) {
+        for (int dx = -1; dx <= endD; dx++) {
+            int16_t nx = x + dx;
+            int16_t ny = y + dy;
+            if (nx >= 0 && nx < WORLD_X && ny >= 0 && ny < WORLD_Y) {
+                uint16_t cur = map[ny][nx];
+                if ((cur & TILE_MASK) >= ROADBASE) {
+                    map[ny][nx] = (cur | BULLBIT) & (uint16_t)(~(PWRBIT | CONDBIT | ZONEBIT));
+                }
+            }
+        }
+    }
+}
+
+void MicropolisEngine::doFire(int16_t x, int16_t y) {
+    static const int8_t DX[4] = { -1, 0, 1, 0 };
+    static const int8_t DY[4] = {  0, -1, 0, 1 };
+
+    // 1. Spread to adjacent burnable tiles (1/8 chance per cardinal neighbor)
+    for (int z = 0; z < 4; z++) {
+        if (simRandom(8) == 0) {
+            int16_t nx = x + DX[z];
+            int16_t ny = y + DY[z];
+            if (nx >= 0 && nx < WORLD_X && ny >= 0 && ny < WORLD_Y) {
+                uint16_t c = map[ny][nx];
+                if (c & BURNBIT) {
+                    if (c & ZONEBIT) {
+                        fireZone(nx, ny, c);
+                        if ((c & TILE_MASK) > IZB) {
+                            makeExplosionAt((int16_t)(nx * 16 + 8), (int16_t)(ny * 16 + 8));
+                        }
+                    }
+                    map[ny][nx] = (uint16_t)(FIRE + simRandom(4)) | ANIMBIT | BULLBIT;
+                }
+            }
+        }
+    }
+
+    // 2. Burnout / suppression probability governed by local fire station coverage (fireStMap)
+    uint8_t cov = fireStMap[y >> 3][x >> 3];
+    uint32_t rate = 10;
+    if (cov > 0) {
+        rate = 3;
+        if (cov > 20)  rate = 2;
+        if (cov > 100) rate = 1;
+    }
+    if (simRandom(rate) == 0) {
+        map[y][x] = (uint16_t)(RUBBLE + simRandom(4)) | BULLBIT;
+    }
+}
+
+// -----------------------------------------------------------------------------
 // Zone Scanning & Growth Simulation (Canonical Micropolis zone.cpp R/C/I)
 // -----------------------------------------------------------------------------
 void MicropolisEngine::updatePopDensity() {
@@ -771,7 +1118,7 @@ int16_t MicropolisEngine::evalRes(int16_t x, int16_t y, int traf) const {
     int sy = y >> 3;
     if (sx < 0 || sx > SUB_X || sy < 0 || sy > SUB_Y) return 0;
 
-    int32_t value = (int32_t)landValueMem[sy][sx] - (int32_t)pollutionMem[sy][sx];
+    int32_t value = (int32_t)landValueMem[sy][sx] - (int32_t)getPollutionDensity(x, y);
     if (value < 0) {
         value = 0;
     } else {
@@ -858,9 +1205,7 @@ void MicropolisEngine::resPlop(int16_t x, int16_t y, int16_t den, int16_t value,
 void MicropolisEngine::doResIn(int16_t x, int16_t y, int16_t pop, int16_t value, bool zonePower) {
     int sx = x >> 3;
     int sy = y >> 3;
-    if (sx >= 0 && sx <= SUB_X && sy >= 0 && sy <= SUB_Y) {
-        if (pollutionMem[sy][sx] > 128) return;
-    }
+    if (getPollutionDensity(x, y) > 128) return;
 
     uint16_t tid = map[y][x] & TILE_MASK;
     if (tid == FREEZ) {
@@ -1037,20 +1382,43 @@ void MicropolisEngine::doResidential(int16_t x, int16_t y, bool zonePower) {
 }
 
 void MicropolisEngine::updateLandValueAndComRate() {
-    // 1. Compute city center of mass from active zones
-    int32_t sumX = 0, sumY = 0, zoneCnt = 0;
+    // 1. Compute population-weighted city center of mass (canonical Micropolis popDenScan)
+    int64_t popSumX = 0, popSumY = 0, popWeight = 0;
+    int32_t zoneSumX = 0, zoneSumY = 0, zoneCnt = 0;
     for (int y = 0; y < WORLD_Y; y++) {
         for (int x = 0; x < WORLD_X; x++) {
-            if (map[y][x] & ZONEBIT) {
-                sumX += x;
-                sumY += y;
-                zoneCnt++;
+            uint16_t raw = map[y][x];
+            if ((raw & ZONEBIT) == 0) continue;
+            zoneSumX += x;
+            zoneSumY += y;
+            zoneCnt++;
+
+            uint16_t tid = raw & TILE_MASK;
+            int32_t w = 0;
+            if (isResidential(raw)) {
+                if (tid == FREEZ) w = doFreePop(x, y);
+                else if (tid >= RZB && tid < HOSPITALBASE) w = getResZonePop(tid);
+                else w = 8; // Hospital / Church
+            } else if (isCommercial(raw)) {
+                if (tid >= CZB && tid <= LASTCOM) w = getComZonePop(tid) * 8;
+            } else if (isIndustrial(raw)) {
+                if (tid >= IZB && tid <= LASTIND) w = getIndZonePop(tid) * 8;
+            } else {
+                w = 4; // Civic / special infrastructure
+            }
+            if (w > 0) {
+                popSumX += (int64_t)x * w;
+                popSumY += (int64_t)y * w;
+                popWeight += w;
             }
         }
     }
-    if (zoneCnt > 0) {
-        cityCenterX = (int16_t)(sumX / zoneCnt);
-        cityCenterY = (int16_t)(sumY / zoneCnt);
+    if (popWeight > 0) {
+        cityCenterX = (int16_t)(popSumX / popWeight);
+        cityCenterY = (int16_t)(popSumY / popWeight);
+    } else if (zoneCnt > 0) {
+        cityCenterX = (int16_t)(zoneSumX / zoneCnt);
+        cityCenterY = (int16_t)(zoneSumY / zoneCnt);
     } else {
         cityCenterX = WORLD_X / 2;
         cityCenterY = WORLD_Y / 2;
@@ -1085,11 +1453,23 @@ void MicropolisEngine::updateLandValueAndComRate() {
             }
             if (terrainBonus > 96) terrainBonus = 96;
 
-            int distPenalty = dist / 2;
-            if (distPenalty > 32) distPenalty = 32;
-            int32_t lv = (34 - distPenalty) * 4 + terrainBonus
-                         - (int32_t)pollutionMem[sy][sx]
-                         - ((int32_t)crimeMem[sy][sx] / 2);
+            // Canonical Micropolis distance penalty (0..34 tiles from city center)
+            int distPenalty = (dist > 34) ? 34 : dist;
+
+            // Average the 4x4 pollutionDensityMap cells covering this 8x8 macro block
+            int32_t blockPolSum = 0;
+            int32_t blockPolCnt = 0;
+            int pyEnd = ((sy + 1) * 4 < WORLD_Y_2) ? (sy + 1) * 4 : WORLD_Y_2;
+            int pxEnd = ((sx + 1) * 4 < WORLD_X_2) ? (sx + 1) * 4 : WORLD_X_2;
+            for (int py = sy * 4; py < pyEnd; py++) {
+                for (int px = sx * 4; px < pxEnd; px++) {
+                    blockPolSum += pollutionDensityMap[py][px];
+                    blockPolCnt++;
+                }
+            }
+            int32_t blockPol = (blockPolCnt > 0) ? (blockPolSum / blockPolCnt) : 0;
+
+            int32_t lv = (34 - distPenalty) * 4 + terrainBonus - blockPol;
             if (lv < 1) lv = 1;
             if (lv > 250) lv = 250;
             landValueMem[sy][sx] = (uint8_t)lv;
@@ -1104,7 +1484,7 @@ int16_t MicropolisEngine::getLandPollutionValue(int16_t x, int16_t y) const {
     int sx = x >> 3;
     int sy = y >> 3;
     if (sx < 0 || sx > SUB_X || sy < 0 || sy > SUB_Y) return 0;
-    int16_t landVal = (int16_t)landValueMem[sy][sx] - (int16_t)pollutionMem[sy][sx];
+    int16_t landVal = (int16_t)landValueMem[sy][sx] - (int16_t)getPollutionDensity(x, y);
     if (landVal < 30)  return 0;
     if (landVal < 80)  return 1;
     if (landVal < 150) return 2;
@@ -1326,13 +1706,6 @@ void MicropolisEngine::doIndustrial(int16_t x, int16_t y, bool zonePower) {
     int16_t tpop = (tid == INDCLR) ? 0 : getIndZonePop(tid);
     scanIndPop += tpop;
 
-    int subX = x >> 3;
-    int subY = y >> 3;
-    if (tpop > 0 && pollutionMem[subY][subX] < 240) {
-        int32_t p = (int32_t)pollutionMem[subY][subX] + tpop * 2;
-        pollutionMem[subY][subX] = (uint8_t)(p > 240 ? 240 : p);
-    }
-
     int trfGood = 1;
     if (tpop > (int16_t)simRandom(6)) {
         trfGood = makeTraffic(x, y, ZT_INDUSTRIAL);
@@ -1410,12 +1783,9 @@ void MicropolisEngine::doZoneScan(int16_t x, int16_t y) {
         return;
     }
 
-    // 4. Coal Power Plant (smoke animation + pollution)
+    // 4. Coal Power Plant (smoke animation; pollution handled by doPollutionScan)
     if (tid == POWERPLANT || tid == COALBASE) {
         setCoalSmoke(x, y);
-        if (pollutionMem[subY][subX] < 220) {
-            pollutionMem[subY][subX] += 8;
-        }
         return;
     }
 
@@ -1501,12 +1871,10 @@ void MicropolisEngine::doZoneScan(int16_t x, int16_t y) {
     // 7. Fire Station & Police Station Influences
     if (tid == FIRESTATION || tid == FIRESTBASE) {
         scanFireStationPop++;
-        fireStMap[subY][subX] = 100;
         return;
     }
     if (tid == POLICESTATION || tid == POLICESTBASE) {
         scanPoliceStationPop++;
-        policeMap[subY][subX] = 100;
         return;
     }
 }
@@ -1534,9 +1902,9 @@ void MicropolisEngine::mapScan(int16_t startX, int16_t endX) {
                     generateTrain(x, y);
                 }
             } else if (tid >= FIREBASE && tid <= LASTFIRE) {
-                // Disaster fires naturally burn down to rubble
-                if (simRandom(64) == 0) {
-                    map[y][x] = (uint16_t)(RUBBLE + simRandom(4)) | BULLBIT;
+                scanFirePop++;
+                if (simRandom(4) == 0) {
+                    doFire(x, y);
                 }
             }
         }
@@ -1551,8 +1919,6 @@ void MicropolisEngine::doTraffic() {
 
     for (int sy = 0; sy <= SUB_Y; sy++) {
         for (int sx = 0; sx <= SUB_X; sx++) {
-            if (pollutionMem[sy][sx] > 1) pollutionMem[sy][sx] -= 1;
-            if (crimeMem[sy][sx] > 1) crimeMem[sy][sx] -= 1;
             if (rateOGMem[sy][sx] > 0) rateOGMem[sy][sx] -= 1;
             else if (rateOGMem[sy][sx] < 0) rateOGMem[sy][sx] += 1;
         }
@@ -1706,6 +2072,11 @@ void MicropolisEngine::evalCity() {
     int32_t score = 500;
     score += (stats.totalPop / 200);
     score -= (stats.cityTax - 7) * 20;
+    score -= (pollutionAverage / 2);
+    score -= (crimeAverage / 2);
+    int32_t firePenalty = (int32_t)firePop * 5;
+    if (firePenalty > 100) firePenalty = 100;
+    score -= firePenalty;
     if (score < 0) score = 0;
     if (score > 1000) score = 1000;
     stats.cityScore = (int16_t)score;
@@ -1741,6 +2112,7 @@ void MicropolisEngine::simulateStep() {
             scanRailTotal = 0;
             scanFireStationPop = 0;
             scanPoliceStationPop = 0;
+            scanFirePop = 0;
             scanPoweredZoneCount = 0;
             scanUnpoweredZoneCount = 0;
             mapScan(0, 1 * WORLD_X / 8);
@@ -1768,6 +2140,7 @@ void MicropolisEngine::simulateStep() {
             railTotal = scanRailTotal;
             fireStationPop = scanFireStationPop;
             policeStationPop = scanPoliceStationPop;
+            firePop = scanFirePop;
             poweredZoneCount = scanPoweredZoneCount;
             unpoweredZoneCount = scanUnpoweredZoneCount;
             {
@@ -1784,39 +2157,29 @@ void MicropolisEngine::simulateStep() {
         case 8: doPowerScan(); break;
         case 9:
             doTraffic();
+            doPollutionScan();
             updatePopDensity();
             updateLandValueAndComRate();
+            doCrimeScan();
+            doFireScan();
             break;
-        case 10: {
-            int32_t polSum = 0, polCnt = 0;
-            int32_t crSum = 0, crCnt = 0;
-            for (int sy = 0; sy <= SUB_Y; sy++) {
-                for (int sx = 0; sx <= SUB_X; sx++) {
-                    if (pollutionMem[sy][sx] > 0) {
-                        polSum += pollutionMem[sy][sx];
-                        polCnt++;
-                    }
-                    if (crimeMem[sy][sx] > 0) {
-                        crSum += crimeMem[sy][sx];
-                        crCnt++;
-                    }
-                }
-            }
-            pollutionAverage = (polCnt > 0) ? (int16_t)(polSum / polCnt) : 0;
-            crimeAverage = (crCnt > 0) ? (int16_t)(crSum / crCnt) : 0;
+        case 10:
             updateValves();
             break;
-        }
         case 11: evalCity(); break;
         case 12:
             for (int i = HISTORY_LEN - 1; i > 0; i--) {
                 resHis[i] = resHis[i - 1];
                 comHis[i] = comHis[i - 1];
                 indHis[i] = indHis[i - 1];
+                crimeHis[i] = crimeHis[i - 1];
+                pollutionHis[i] = pollutionHis[i - 1];
             }
             resHis[0] = (uint16_t)stats.resPop;
             comHis[0] = (uint16_t)stats.comPop;
             indHis[0] = (uint16_t)stats.indPop;
+            crimeHis[0] = (uint16_t)crimeAverage;
+            pollutionHis[0] = (uint16_t)pollutionAverage;
             break;
         case 13:
             // Rare natural disaster check (Monster or Tornado)
@@ -2196,5 +2559,11 @@ bool MicropolisEngine::buildTool(SimTool tool, int16_t x, int16_t y) {
 
     stats.totalFunds -= cost;
     doPowerScan();
+    if (tool == TOOL_FIRE || tool == TOOL_BULLDOZER) {
+        doFireScan();
+    }
+    if (tool == TOOL_POLICE || tool == TOOL_BULLDOZER) {
+        doCrimeScan();
+    }
     return true;
 }

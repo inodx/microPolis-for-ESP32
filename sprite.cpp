@@ -513,8 +513,27 @@ void MicropolisEngine::makeExplosionAt(int16_t px, int16_t py) {
     makeSprite(SPRITE_EXPLOSION, px, py);
 }
 
+void MicropolisEngine::setFire() {
+    for (int tries = 0; tries < 40; tries++) {
+        int16_t x = (int16_t)simRandom(WORLD_X);
+        int16_t y = (int16_t)simRandom(WORLD_Y);
+        uint16_t raw = map[y][x];
+        if ((raw & ZONEBIT) == 0 && (raw & BURNBIT) != 0) {
+            uint16_t tid = raw & TILE_MASK;
+            if (tid >= LHTHR && tid <= LASTZONE) {
+                map[y][x] = (uint16_t)(FIRE + simRandom(8)) | ANIMBIT | BULLBIT;
+                sendMessage(MESSAGE_FIRE_REPORTED, x, y, true, true);
+                return;
+            }
+        }
+    }
+}
+
 void MicropolisEngine::triggerRandomDisaster() {
-    if (simRandom(2) == 0) {
+    uint32_t r = simRandom(4);
+    if (r < 2) {
+        setFire();
+    } else if (r == 2) {
         makeMonster();
     } else {
         makeTornado();

@@ -110,8 +110,8 @@ bool MicropolisEngine::saveCity(fs::FS& fs, const char* path) {
     setMiscBE32(miscHis, 8, ctyCityTime);
 
     miscHis[12] = computeOverlayAverage(landValueMem);
-    miscHis[13] = computeOverlayAverage(crimeMem);
-    miscHis[14] = computeOverlayAverage(pollutionMem);
+    miscHis[13] = crimeAverage;
+    miscHis[14] = pollutionAverage;
     miscHis[16] = stats.cityClass;
     miscHis[17] = stats.cityScore;
 
@@ -274,6 +274,15 @@ bool MicropolisEngine::loadCity(fs::FS& fs, const char* path) {
     stadiumPop = 0;
     seaportPop = 0;
     airportPop = 0;
+    roadTotal = 0;
+    railTotal = 0;
+    fireStationPop = 0;
+    policeStationPop = 0;
+    firePop = 0;
+    scanFirePop = 0;
+    roadEffect   = (int16_t)((stats.roadPercent * 32) / 100);
+    fireEffect   = (int16_t)(stats.firePercent * 10);
+    policeEffect = (int16_t)(stats.policePercent * 10);
     scanResPop = 0;
     scanComPop = 0;
     scanIndPop = 0;
@@ -294,8 +303,14 @@ bool MicropolisEngine::loadCity(fs::FS& fs, const char* path) {
     uint8_t initCr  = (miscHis[13] > 0) ? (uint8_t)clampRange16(miscHis[13], 0, 255) : 0;
     uint8_t initPol = (miscHis[14] > 0) ? (uint8_t)clampRange16(miscHis[14], 0, 255) : 0;
     memset(landValueMem, initLV, sizeof(landValueMem));
-    memset(crimeMem, initCr, sizeof(crimeMem));
-    memset(pollutionMem, initPol, sizeof(pollutionMem));
+    memset(crimeRateMap, 0, sizeof(crimeRateMap));
+    memset(pollutionDensityMap, 0, sizeof(pollutionDensityMap));
+    pollutionAverage = initPol;
+    pollutionMaxX = -1;
+    pollutionMaxY = -1;
+    crimeAverage = initCr;
+    crimeMaxX = -1;
+    crimeMaxY = -1;
 
     int32_t resPopCount = 0, comPopCount = 0, indPopCount = 0;
     for (int y = 0; y < WORLD_Y; y++) {
@@ -327,8 +342,12 @@ bool MicropolisEngine::loadCity(fs::FS& fs, const char* path) {
                 else if (tid == STADIUM || tid == FULLSTADIUM) stadiumPop++;
                 else if (tid == PORT || tid == PORTBASE) seaportPop++;
                 else if (tid == AIRPORT || tid == AIRPORTBASE) airportPop++;
-                else if (tid == FIRESTATION || tid == FIRESTBASE) fireStMap[y >> 3][x >> 3] = 100;
-                else if (tid == POLICESTATION || tid == POLICESTBASE) policeMap[y >> 3][x >> 3] = 100;
+                else if (tid == FIRESTATION || tid == FIRESTBASE) {
+                    fireStationPop++;
+                }
+                else if (tid == POLICESTATION || tid == POLICESTBASE) {
+                    policeStationPop++;
+                }
                 else {
                     if (tid >=COALBASE && tid <=LASTPOWERPLANT) break;
                     if (tid >=NUCLEARBASE && tid <=LASTZONE) break;
@@ -351,9 +370,12 @@ bool MicropolisEngine::loadCity(fs::FS& fs, const char* path) {
 
     stats.totalPop = (stats.resPop + stats.comPop * 8 + stats.indPop * 8) * 20;
 
+    doPollutionScan();
     updatePopDensity();
     updateLandValueAndComRate();
     doPowerScan();
+    doCrimeScan();
+    doFireScan();
 
     if (stats.resValve == 0 && stats.comValve == 0 && stats.indValve == 0) {
         updateValves();

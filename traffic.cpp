@@ -149,11 +149,6 @@ void MicropolisEngine::addToTrafficDensityMap(const int16_t* stackX, const int16
         uint16_t val = (uint16_t)trafficDensityMap[ty][tx] + 50;
         if (val > MAX_TRAFFIC_DENSITY) {
             val = MAX_TRAFFIC_DENSITY;
-            int sx = px >> 3;
-            int sy = py >> 3;
-            if (pollutionMem[sy][sx] <= 253) {
-                pollutionMem[sy][sx] += 2;
-            }
         }
         trafficDensityMap[ty][tx] = (uint8_t)val;
     }

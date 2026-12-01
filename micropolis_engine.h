@@ -45,6 +45,7 @@ public:
     void makeTornado();
     void makeExplosion(int16_t tileX, int16_t tileY);
     void makeExplosionAt(int16_t px, int16_t py);
+    void setFire();
     void triggerRandomDisaster();
 
     // Traffic Map & Simulation (from Micropolis traffic.cpp)
@@ -55,6 +56,30 @@ public:
         if (x < 0 || x >= WORLD_X || y < 0 || y >= WORLD_Y) return 0;
         return trafficDensityMap[y >> 1][x >> 1];
     }
+
+    inline uint8_t getPollutionDensity(int16_t x, int16_t y) const {
+        if (x < 0 || x >= WORLD_X || y < 0 || y >= WORLD_Y) return 0;
+        return pollutionDensityMap[y >> 1][x >> 1];
+    }
+
+    inline uint8_t getCrimeDensity(int16_t x, int16_t y) const {
+        if (x < 0 || x >= WORLD_X || y < 0 || y >= WORLD_Y) return 0;
+        return crimeRateMap[y >> 1][x >> 1];
+    }
+
+    inline uint8_t getPoliceCoverage(int16_t x, int16_t y) const {
+        if (x < 0 || x >= WORLD_X || y < 0 || y >= WORLD_Y) return 0;
+        return policeMap[y >> 3][x >> 3];
+    }
+
+    inline uint8_t getFireCoverage(int16_t x, int16_t y) const {
+        if (x < 0 || x >= WORLD_X || y < 0 || y >= WORLD_Y) return 0;
+        return fireStMap[y >> 3][x >> 3];
+    }
+
+    int16_t getPollutionAverage() const { return pollutionAverage; }
+    int16_t getCrimeAverage() const { return crimeAverage; }
+    int16_t getFirePop() const { return firePop; }
 
     const uint8_t* getTrafficMapBuffer() const { return &trafficDensityMap[0][0]; }
 
@@ -117,12 +142,12 @@ public:
 
 private:
     // Core Simulation Grids
-    uint16_t map[WORLD_Y][WORLD_X];                  // 120 x 100 x 2 = 24,000 bytes
-    uint8_t  trafficDensityMap[WORLD_Y_2][WORLD_X_2];// 60 x 50 x 1 = 3,000 bytes (2x2 resolution)
+    uint16_t map[WORLD_Y][WORLD_X];                    // 120 x 100 x 2 = 24,000 bytes
+    uint8_t  trafficDensityMap[WORLD_Y_2][WORLD_X_2];  // 60 x 50 x 1 = 3,000 bytes (2x2 resolution)
+    uint8_t  pollutionDensityMap[WORLD_Y_2][WORLD_X_2];// 60 x 50 x 1 = 3,000 bytes (2x2 resolution)
+    uint8_t  crimeRateMap[WORLD_Y_2][WORLD_X_2];       // 60 x 50 x 1 = 3,000 bytes (2x2 resolution)
 
     // Sub-Resolution Overlays (15 x 13 blocks = ~200 bytes each)
-    uint8_t  pollutionMem[SUB_Y + 1][SUB_X + 1];
-    uint8_t  crimeMem[SUB_Y + 1][SUB_X + 1];
     uint8_t  landValueMem[SUB_Y + 1][SUB_X + 1];
     uint8_t  popDensityMem[SUB_Y + 1][SUB_X + 1];
     uint8_t  fireStMap[SUB_Y + 1][SUB_X + 1];
@@ -174,16 +199,22 @@ private:
     int32_t   railTotal;                             // Active rail tile count
     int16_t   fireStationPop;                        // Active fire station count
     int16_t   policeStationPop;                      // Active police station count
+    int16_t   firePop;                               // Active fire tile count
     int16_t   poweredZoneCount;                      // Powered zone centers in last scan
     int16_t   unpoweredZoneCount;                    // Unpowered zone centers in last scan
     int32_t   scanRoadTotal;                         // Per-cycle road tile accumulator
     int32_t   scanRailTotal;                         // Per-cycle rail tile accumulator
     int16_t   scanFireStationPop;                    // Per-cycle fire station accumulator
     int16_t   scanPoliceStationPop;                  // Per-cycle police station accumulator
+    int16_t   scanFirePop;                           // Per-cycle active fire tile accumulator
     int16_t   scanPoweredZoneCount;                  // Per-cycle powered zone accumulator
     int16_t   scanUnpoweredZoneCount;                // Per-cycle unpowered zone accumulator
     int16_t   pollutionAverage;                      // Average pollution density (0..255)
+    int16_t   pollutionMaxX;                         // World tile X of highest pollution hotspot
+    int16_t   pollutionMaxY;                         // World tile Y of highest pollution hotspot
     int16_t   crimeAverage;                          // Average crime density (0..255)
+    int16_t   crimeMaxX;                             // World tile X of highest crime hotspot
+    int16_t   crimeMaxY;                             // World tile Y of highest crime hotspot
     int16_t   landValueAverage;                      // Average land value (0..255)
     int32_t   cityPopLast;                           // Previous population for checkGrowth()
     int16_t   categoryLast;                          // Previous city class milestone (0..5)
@@ -209,6 +240,12 @@ private:
     void doPowerScan();
     void doZoneScan(int16_t x, int16_t y);
     void checkGrowth();
+    static int16_t getPollutionValue(uint16_t tid);
+    void doPollutionScan();
+    void doCrimeScan();
+    void doFireScan();
+    void doFire(int16_t x, int16_t y);
+    void fireZone(int16_t x, int16_t y, uint16_t tile);
     void updatePopDensity();
     void updateLandValueAndComRate();
     int16_t getLandPollutionValue(int16_t x, int16_t y) const;
