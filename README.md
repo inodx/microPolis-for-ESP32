@@ -1,8 +1,8 @@
-# MicroPolis for EPS32
+# MicroPolis for ESP32
 <img width="800" height="480" alt="image" src="https://github.com/user-attachments/assets/5216ac2a-2bb3-49e2-ae40-cb5a1e14b3ed" />
 
 https://github.com/simhacker/micropolis
-を参考にEPS32向けに作成しています。コードは基本AIです。
+を参考にESP32向けに作成しています。コードは基本AIです。
 操作はタッチパネル、解像度の高いディスプレイがあれば
 移植は可能と思いますが、現状CYD ESP32-8048S043のみターゲットです
 画面周りはLovyanGFXです。オリジナルの動作をAIに解析可能な
@@ -11,7 +11,7 @@ https://github.com/simhacker/micropolis
 # ビルド及びインストール
 - コードを展開後、IDEで読み込み
 - ボードを選択（ESP32-8048S043の場合はESP32S3 dev Moduke)
-- OPIPSRAMを選択（ビットマップ展開するので必要です）
+- OPI PSRAMを選択（ビットマップ展開するので必要です）
 - SDカードのルートに二つのPNGファイルをコピー（ファイル読めなくても内蔵のプロシージャルタイルで表示あり）
 - IDEからコンパイル＆転送
 
