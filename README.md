@@ -1,6 +1,8 @@
 # MicroPolis for ESP32
+CYD版
 <img width="800" height="480" alt="image" src="https://github.com/user-attachments/assets/5216ac2a-2bb3-49e2-ae40-cb5a1e14b3ed" />
-
+M5UnitPoeP4版
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/5db8fb99-fd40-46dd-ae65-627875755cef" />
 https://github.com/simhacker/micropolis
 を参考にESP32向けに作成しています。コードは基本AIです。
 操作はタッチパネル、解像度の高いディスプレイがあれば
