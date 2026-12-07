@@ -2,9 +2,10 @@
 
 #include <stdint.h>
 #include <stdio.h>
-#include <LovyanGFX.hpp>
+#include "gfx_compat.h"
 #include <FS.h>
 #include <SD.h>
+
 #include <LittleFS.h>
 #include "micropolis_defs.h"
 #include "cyd_sprites.h"
@@ -87,7 +88,7 @@ public:
     // -------------------------------------------------------------------------
     // Load a Single Frame PNG into PSRAM Sprite
     // -------------------------------------------------------------------------
-    bool loadFramePng(LGFX_Device& gfx, fs::FS& fs, const char* path,
+    bool loadFramePng(LovyanGFX& gfx, fs::FS& fs, const char* path,
                       SpriteType type, uint8_t frameIdx) {
         if (type <= SPRITE_NOTUSED || type >= SPRITE_COUNT) return false;
         if (frameIdx >= SPRITE_MAX_FRAMES) return false;
@@ -133,7 +134,7 @@ public:
     // -------------------------------------------------------------------------
     // Load Packed Sprite Sheet (/sprites.png: 16 cols x 8 rows of 48x48 cells)
     // -------------------------------------------------------------------------
-    bool loadSpriteSheet(LGFX_Device& gfx, fs::FS& fs, const char* path) {
+    bool loadSpriteSheet(LovyanGFX& gfx, fs::FS& fs, const char* path) {
         uint32_t pngW = 0, pngH = 0;
         if (!TileManager::getPngDimensions(fs, path, pngW, pngH)) {
             return false;
@@ -228,7 +229,7 @@ public:
     // -------------------------------------------------------------------------
     // Load Individual Sprite PNGs (/sprites/obj<type>-<frame-1>.png)
     // -------------------------------------------------------------------------
-    int loadIndividualSprites(LGFX_Device& gfx, fs::FS& fs, const char* dirPath = "/sprites") {
+    int loadIndividualSprites(LovyanGFX& gfx, fs::FS& fs, const char* dirPath = "/sprites") {
         int loaded = 0;
         char pathBuf[64];
 
@@ -250,14 +251,14 @@ public:
     // -------------------------------------------------------------------------
     // Auto-Initialize: MicroSD -> LittleFS (Sheet first, then individual PNGs)
     // -------------------------------------------------------------------------
-    bool init(LGFX_Device& gfx, bool hasSD) {
+    bool init(LovyanGFX& gfx, fs::FS* sdFs) {
         unload();
 
-        if (hasSD) {
-            if (SD.exists("/sprites.png") && loadSpriteSheet(gfx, SD, "/sprites.png")) {
+        if (sdFs) {
+            if (sdFs->exists("/sprites.png") && loadSpriteSheet(gfx, *sdFs, "/sprites.png")) {
                 return true;
             }
-            if (loadIndividualSprites(gfx, SD, "/sprites") > 0) {
+            if (loadIndividualSprites(gfx, *sdFs, "/sprites") > 0) {
                 Serial.printf("[SpriteManager] Loaded %d individual PNG frames from SD:/sprites\n", loadedFrameCount);
                 return true;
             }
@@ -275,13 +276,20 @@ public:
         return false;
     }
 
+#ifndef TARGET_M5_POEP4
+    // Backward-compatible overload for ESP32-S3 SPI SD
+    bool init(LovyanGFX& gfx, bool hasSD) {
+        return init(gfx, hasSD ? (fs::FS*)&SD : nullptr);
+    }
+#endif
+
     bool hasSpritePngs() const { return loadedFrameCount > 0; }
     int  getLoadedFrameCount() const { return loadedFrameCount; }
 
     // -------------------------------------------------------------------------
     // Render Single Sprite (PNG if loaded for this type/frame, else procedural)
     // -------------------------------------------------------------------------
-    inline void drawSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) {
+    inline void drawSprite(LovyanGFX& gfx, int cx, int cy, const SimSprite& s) {
         if (s.frame == 0 || s.type <= SPRITE_NOTUSED || s.type >= SPRITE_COUNT) return;
 
         uint8_t frameIdx = (uint8_t)(s.frame - 1);
@@ -301,7 +309,7 @@ public:
     // -------------------------------------------------------------------------
     // Render All Active Sprites Clipped to Viewport
     // -------------------------------------------------------------------------
-    inline void drawAllSprites(LGFX_Device& gfx,
+    inline void drawAllSprites(LovyanGFX& gfx,
                                const SimSprite* sprites,
                                int maxSprites,
                                int16_t camX, int16_t camY,

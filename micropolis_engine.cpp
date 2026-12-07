@@ -1439,13 +1439,15 @@ void MicropolisEngine::updateLandValueAndComRate() {
             if (cRate < -64) cRate = -64;
             comRateMap[sy][sx] = (int16_t)cRate;
 
-            // Terrain amenities in this 8x8 block (water, trees, parks boost land value)
+            // Terrain amenities & constructed-tile check in this 8x8 block
             int32_t terrainBonus = 0;
+            bool hasDeveloped = false;
             int yEnd = ((sy + 1) * 8 < WORLD_Y) ? (sy + 1) * 8 : WORLD_Y;
             int xEnd = ((sx + 1) * 8 < WORLD_X) ? (sx + 1) * 8 : WORLD_X;
             for (int y = sy * 8; y < yEnd; y++) {
                 for (int x = sx * 8; x < xEnd; x++) {
                     uint16_t raw = map[y][x];
+                    if ((raw & TILE_MASK) >= ROADBASE) hasDeveloped = true;
                     if (isPark(raw))       terrainBonus += 12;
                     else if (isWater(raw)) terrainBonus += 4;
                     else if (isTree(raw))  terrainBonus += 2;
@@ -1453,8 +1455,9 @@ void MicropolisEngine::updateLandValueAndComRate() {
             }
             if (terrainBonus > 96) terrainBonus = 96;
 
-            // Canonical Micropolis distance penalty (0..34 tiles from city center)
-            int distPenalty = (dist > 34) ? 34 : dist;
+            // Canonical Micropolis distance penalty: (34 - min(dist / 2, 34)) * 4 (68-tile radius)
+            int distPenalty = dist >> 1;
+            if (distPenalty > 34) distPenalty = 34;
 
             // Average the 4x4 pollutionDensityMap cells covering this 8x8 macro block
             int32_t blockPolSum = 0;
@@ -1473,8 +1476,12 @@ void MicropolisEngine::updateLandValueAndComRate() {
             if (lv < 1) lv = 1;
             if (lv > 250) lv = 250;
             landValueMem[sy][sx] = (uint8_t)lv;
-            lvSum += lv;
-            lvCount++;
+
+            // Canonical Micropolis PTLScan: average land value over developed blocks only
+            if (hasDeveloped) {
+                lvSum += lv;
+                lvCount++;
+            }
         }
     }
     landValueAverage = (lvCount > 0) ? (int16_t)(lvSum / lvCount) : 128;
@@ -2052,6 +2059,19 @@ void MicropolisEngine::doBudgetNow(bool fromMenu) {
 
 void MicropolisEngine::collectTax() {
     computeTaxAndFunds();
+
+    // Canonical Micropolis s_sim.c CollectTax():
+    // Do not deduct maintenance or trigger budget while normalized population is 0
+    int32_t normPop = (stats.resPop >> 3) + stats.comPop + stats.indPop;
+    if (normPop <= 0) {
+        roadSpend = 0;
+        fireSpend = 0;
+        policeSpend = 0;
+        roadEffect = 32;
+        policeEffect = 1000;
+        fireEffect = 1000;
+        return;
+    }
 
     if (autoBudget) {
         doBudgetNow(false);

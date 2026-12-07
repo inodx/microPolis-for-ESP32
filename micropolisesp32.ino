@@ -20,20 +20,63 @@ TileManager tileMgr;
 SpriteManager spriteMgr;
 
 // Layout Geometry (800 x 480)
-const int HUD_H = 36;
-const int TOOLBAR_W = 124;
-const int VIEW_X = TOOLBAR_W;
-const int VIEW_Y = HUD_H;
-const int VIEW_W = 800 - TOOLBAR_W; // 676 px
-const int VIEW_H = 480 - HUD_H;     // 444 px
+static constexpr int SCREEN_W     = 800;
+static constexpr int SCREEN_H     = 480;
+static constexpr int HUD_H        = 36;
+static constexpr int TOOLBAR_W    = 124;
+static constexpr int VIEW_X       = TOOLBAR_W;
+static constexpr int VIEW_Y       = HUD_H;
+static constexpr int VIEW_W       = SCREEN_W - TOOLBAR_W; // 676 px
+static constexpr int VIEW_H       = SCREEN_H - HUD_H;     // 444 px
 
-const int TILE_SZ = 16;
-const int VIEW_TILES_X = VIEW_W / TILE_SZ; // 42 tiles
-const int VIEW_TILES_Y = VIEW_H / TILE_SZ; // 27 tiles
+static constexpr int TILE_SZ      = 16;
+static constexpr int VIEW_TILES_X = VIEW_W / TILE_SZ;     // 42 tiles (672 px)
+static constexpr int VIEW_TILES_Y = VIEW_H / TILE_SZ;     // 27 tiles (432 px)
 
 // Camera Viewport in Map Coordinates (0..120, 0..100)
 int16_t camX = 40;
 int16_t camY = 36;
+
+// Plan B: Full-Screen 800x480 Offscreen PSRAM Backbuffer (768 KB out of 8 MB Octal PSRAM)
+// Eliminates tile/sprite/minimap/HUD/modal flicker and accelerates tile drawing via drawTileFast().
+LGFX_Sprite screenSprite(&lcd);
+bool screenSpriteReady = false;
+
+static bool ensureScreenSprite() {
+    if (screenSpriteReady) return true;
+    screenSprite.setPsram(true);
+    screenSprite.setColorDepth(16);
+    if (!screenSprite.createSprite(SCREEN_W, SCREEN_H)) {
+        Serial.println("[Display] Failed to allocate 800x480 screenSprite in PSRAM; using direct draw.");
+        return false;
+    }
+    screenSprite.fillScreen(TCOL_BLACK);
+    screenSpriteReady = true;
+    return true;
+}
+
+static inline LovyanGFX& canvas() {
+    return screenSpriteReady ? (LovyanGFX&)screenSprite : (LovyanGFX&)lcd;
+}
+
+static void presentRect(int rx, int ry, int rw, int rh) {
+    if (!screenSpriteReady) return;
+    if (rx < 0) { rw += rx; rx = 0; }
+    if (ry < 0) { rh += ry; ry = 0; }
+    if (rx + rw > SCREEN_W) rw = SCREEN_W - rx;
+    if (ry + rh > SCREEN_H) rh = SCREEN_H - ry;
+    if (rw <= 0 || rh <= 0) return;
+
+    lcd.startWrite();
+    lcd.setClipRect(rx, ry, rw, rh);
+    screenSprite.pushSprite(&lcd, 0, 0);
+    lcd.clearClipRect();
+    lcd.endWrite();
+}
+
+// Advisor Message Toast (brief bottom-left overlay on viewport)
+char     lastAdvisorMsg[48] = "";
+uint32_t lastAdvisorMs      = 0;
 
 // Touch & Drag Tracking
 bool isTouching = false;
@@ -234,133 +277,117 @@ struct ToolButton {
 };
 
 const ToolButton TOOLS[] = {
-    { TOOL_NONE,          "✋ PAN / VIEW",  "FREE",   0xFFFF },
-    { TOOL_BULLDOZER,     "🚜 BULLDOZER",   "$1",     0xFD20 },
-    { TOOL_ROAD,          "🛣️ ROAD",        "$10",    TCOL_ROAD_LINE },
-    { TOOL_POWERLINE,     "⚡ POWER LINE",   "$5",     TCOL_WIRE_SPARK },
-    { TOOL_RAIL,          "🚆 RAILWAY",     "$20",    TCOL_RAIL_STEEL },
-    { TOOL_RESIDENTIAL,   "🏠 RESIDENTIAL", "$100",   0x5FE0 },
-    { TOOL_COMMERCIAL,    "🏢 COMMERCIAL",  "$100",   0x4DDF },
-    { TOOL_INDUSTRIAL,    "🏭 INDUSTRIAL",  "$100",   0xFCA0 },
-    { TOOL_COAL_POWER,    "⚡ COAL PLANT",   "$3000",  0xBDF7 },
-    { TOOL_NUCLEAR_POWER, "☢️ NUCLEAR",     "$5000",  0xAD7F },
-    { TOOL_FIRESTATION,   "🚒 FIRE DEPT",   "$500",   TCOL_FIRE_RED },
-    { TOOL_POLICESTATION, "👮 POLICE DEPT", "$500",   TCOL_POLICE_BLUE },
-    { TOOL_PARK,          "🌳 CITY PARK",   "$10",    0x3FE0 },
-    { TOOL_STADIUM,       "🏟️ STADIUM",     "$3000",  0x67E8 },
-    { TOOL_SEAPORT,       "⚓ SEAPORT",     "$3000",  0x5EBF },
-    { TOOL_AIRPORT,       "✈️ AIRPORT",     "$10000", 0xE71C }
+    { TOOL_NONE,          "PAN / VIEW", "FREE",   0xFFFF },
+    { TOOL_BULLDOZER,     "BULLDOZER",  "$1",     0xFD20 },
+    { TOOL_ROAD,          "ROAD",       "$10",    TCOL_ROAD_LINE },
+    { TOOL_POWERLINE,     "POWER LINE", "$5",     TCOL_WIRE_SPARK },
+    { TOOL_RAIL,          "RAILWAY",    "$20",    TCOL_RAIL_STEEL },
+    { TOOL_RESIDENTIAL,   "RESIDENT",   "$100",   0x5FE0 },
+    { TOOL_COMMERCIAL,    "COMMERCE",   "$100",   0x4DDF },
+    { TOOL_INDUSTRIAL,    "INDUSTRY",   "$100",   0xFCA0 },
+    { TOOL_COAL_POWER,    "COAL PLANT", "$3000",  0xBDF7 },
+    { TOOL_NUCLEAR_POWER, "NUCLEAR",    "$5000",  0xAD7F },
+    { TOOL_FIRESTATION,   "FIRE DEPT",  "$500",   TCOL_FIRE_RED },
+    { TOOL_POLICESTATION, "POLICE",     "$500",   TCOL_POLICE_BLUE },
+    { TOOL_PARK,          "CITY PARK",  "$10",    0x3FE0 },
+    { TOOL_STADIUM,       "STADIUM",    "$3000",  0x67E8 },
+    { TOOL_SEAPORT,       "SEAPORT",    "$3000",  0x5EBF },
+    { TOOL_AIRPORT,       "AIRPORT",    "$10000", 0xE71C }
 };
 const int NUM_TOOLS = sizeof(TOOLS) / sizeof(TOOLS[0]);
 const int TOOL_BTN_H = (480 - HUD_H) / NUM_TOOLS; // 27 px per button (16 tools fit within 444 px)
 int selectedToolIdx = 0; // Default to PAN
 
-// -----------------------------------------------------------------------------
-// Helper: Tool Footprint for Multi-Tile Zones
-// -----------------------------------------------------------------------------
-void getToolFootprint(SimTool tool, int& w, int& h) {
-    switch (tool) {
-        case TOOL_RESIDENTIAL:
-        case TOOL_COMMERCIAL:
-        case TOOL_INDUSTRIAL:
-        case TOOL_FIRESTATION:
-        case TOOL_POLICESTATION:
-            w = 3; h = 3; break;
-        case TOOL_COAL_POWER:
-        case TOOL_NUCLEAR_POWER:
-        case TOOL_STADIUM:
-        case TOOL_SEAPORT:
-            w = 4; h = 4; break;
-        case TOOL_AIRPORT:
-            w = 6; h = 6; break;
-        default:
-            w = 1; h = 1; break;
-    }
-}
+// Forward declarations for offscreen batched renders
+void renderHUD(bool present = true);
+void renderToolbar(bool present = true);
+void renderViewport(bool present = true);
+void renderMinimap(bool forceRebuildBase = false, bool present = true);
 
 // -----------------------------------------------------------------------------
-// UI Renderers
+// UI Renderers (Offscreen screenSprite -> Atomic Clipped Push)
 // -----------------------------------------------------------------------------
 
 // Top Status Bar (HUD)
-void renderHUD() {
+void renderHUD(bool present) {
+    LovyanGFX& g = canvas();
     const CityStats& s = engine.getStats();
 
-    lcd.fillRect(0, 0, 800, HUD_H, 0x18C3);
-    lcd.drawFastHLine(0, HUD_H - 1, 800, 0x52AA);
-    lcd.setTextSize(1);
+    g.fillRect(0, 0, SCREEN_W, HUD_H, 0x18C3);
+    g.drawFastHLine(0, HUD_H - 1, SCREEN_W, 0x52AA);
+    g.setTextSize(1);
 
     // Title
-    lcd.setTextColor(0x5FE0, 0x18C3);
-    lcd.setCursor(6, 10);
-    lcd.print("MICROPOLIS ESP32");
+    g.setTextColor(0x5FE0, 0x18C3);
+    g.setCursor(6, 10);
+    g.print("MICROPOLIS ESP32");
 
     static const char* MONTHS[] = { "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec" };
-    lcd.setTextColor(TCOL_WHITE, 0x18C3);
-    lcd.setCursor(104, 10);
-    lcd.printf("%s %d", MONTHS[s.month % 12], s.year);
+    g.setTextColor(TCOL_WHITE, 0x18C3);
+    g.setCursor(104, 10);
+    g.printf("%s %d", MONTHS[s.month % 12], s.year);
 
     // Funds
-    lcd.setCursor(160, 10);
-    lcd.setTextColor(0x5FE0, 0x18C3);
-    lcd.printf("$%d", (int)s.totalFunds);
+    g.setCursor(160, 10);
+    g.setTextColor(0x5FE0, 0x18C3);
+    g.printf("$%ld", (long)s.totalFunds);
 
     // Population
-    lcd.setCursor(222, 10);
-    lcd.setTextColor(TCOL_WHITE, 0x18C3);
-    lcd.printf("Pop:%d", (int)s.totalPop);
+    g.setCursor(222, 10);
+    g.setTextColor(TCOL_WHITE, 0x18C3);
+    g.printf("Pop:%ld", (long)s.totalPop);
 
-    // RCI Demand Meters
+    // RCI Demand Meters (Center-zero baseline matching original Micropolis & P4 edition)
     int rciX = 296;
-    lcd.setCursor(rciX, 10);
-    lcd.print("RCI:");
+    g.setCursor(rciX, 10);
+    g.print("RCI:");
+    g.fillRect(rciX + 25, 6, 44, 22, 0x0841);
+    g.drawRect(rciX + 25, 6, 44, 22, 0x4208);
+    g.drawFastHLine(rciX + 26, 17, 42, 0x8410);
 
-    // Res Bar
-    int rH = map(constrain(s.resValve, -2000, 2000), -2000, 2000, 1, 16);
-    lcd.drawRect(rciX + 26, 8, 12, 18, 0x4208);
-    lcd.fillRect(rciX + 27, 25 - rH, 10, rH, 0x3E86);
+    int rBar = constrain((int)(s.resValve / 250), -8, 8);
+    int cBar = constrain((int)(s.comValve / 187), -8, 8);
+    int iBar = constrain((int)(s.indValve / 187), -8, 8);
 
-    // Com Bar (Canonical Micropolis comValve range: -1500..+1500)
-    int cH = map(constrain(s.comValve, -1500, 1500), -1500, 1500, 1, 16);
-    lcd.drawRect(rciX + 41, 8, 12, 18, 0x4208);
-    lcd.fillRect(rciX + 42, 25 - cH, 10, cH, 0x4DDF);
+    auto drawRciBar = [&](int bx, int val, uint16_t col) {
+        if (val > 0)      g.fillRect(bx, 17 - val, 10, val, col);
+        else if (val < 0) g.fillRect(bx, 18, 10, -val, col);
+    };
+    drawRciBar(rciX + 28, rBar, 0x5FE0);
+    drawRciBar(rciX + 42, cBar, 0x4DDF);
+    drawRciBar(rciX + 56, iBar, 0xFFE0);
 
-    // Ind Bar (Canonical Micropolis indValve range: -1500..+1500)
-    int iH = map(constrain(s.indValve, -1500, 1500), -1500, 1500, 1, 16);
-    lcd.drawRect(rciX + 56, 8, 12, 18, 0x4208);
-    lcd.fillRect(rciX + 57, 25 - iH, 10, iH, 0xFCA0);
-
-    // Tileset Indicator (PNG vs PRC)
+    // Tileset / Screenshot Indicator (PNG vs PRC)
     if (tileMgr.hasTileSheet()) {
-        lcd.fillRect(374, 8, 28, 18, 0x03E0);
-        lcd.setTextColor(TCOL_WHITE, 0x03E0);
-        lcd.setCursor(379, 12);
-        lcd.print("PNG");
+        g.fillRect(374, 8, 28, 18, hasSDCard ? 0x03E0 : 0x4208);
+        g.setTextColor(TCOL_WHITE, hasSDCard ? 0x03E0 : 0x4208);
+        g.setCursor(379, 12);
+        g.print("PNG");
     } else {
-        lcd.fillRect(374, 8, 28, 18, 0x4208);
-        lcd.setTextColor(0xFD20, 0x4208);
-        lcd.setCursor(379, 12);
-        lcd.print("PRC");
+        g.fillRect(374, 8, 28, 18, 0x4208);
+        g.setTextColor(0xFD20, 0x4208);
+        g.setCursor(379, 12);
+        g.print("PRC");
     }
 
     // Power Shortage Warning Badge (blinks when grid exceeds plant capacity)
     if (s.powerShortage) {
         uint16_t pwrBg = unpoweredBlinkOn ? 0xF800 : 0x6000;
         uint16_t pwrFg = unpoweredBlinkOn ? 0xFFE0 : TCOL_WHITE;
-        lcd.fillRect(406, 8, 32, 18, pwrBg);
-        lcd.drawRect(406, 8, 32, 18, 0xFFE0);
-        lcd.setTextColor(pwrFg, pwrBg);
-        lcd.setCursor(410, 12);
-        lcd.print("PWR!");
+        g.fillRect(406, 8, 32, 18, pwrBg);
+        g.drawRect(406, 8, 32, 18, 0xFFE0);
+        g.setTextColor(pwrFg, pwrBg);
+        g.setCursor(410, 12);
+        g.print("PWR!");
     }
 
     // Touch Action Buttons on HUD
-    auto drawBtn = [](int x, int y, int w, int h, const char* txt, uint16_t bg, uint16_t fg) {
-        lcd.fillRect(x, y, w, h, bg);
-        lcd.drawRect(x, y, w, h, 0x8410);
-        lcd.setTextColor(fg, bg);
-        lcd.setCursor(x + 6, y + 9);
-        lcd.print(txt);
+    auto drawBtn = [&](int x, int y, int w, int h, const char* txt, uint16_t bg, uint16_t fg) {
+        g.fillRect(x, y, w, h, bg);
+        g.drawRect(x, y, w, h, 0x8410);
+        g.setTextColor(fg, bg);
+        g.setCursor(x + 6, y + 9);
+        g.print(txt);
     };
 
     char taxBuf[12];
@@ -373,13 +400,18 @@ void renderHUD() {
 
     bool undoReady = engine.canUndo();
     drawBtn(736, 5, 58, 26, "UNDO", undoReady ? 0x2965 : 0x18C3, undoReady ? 0xFD20 : 0x6B4D);
+
+    if (present) {
+        presentRect(0, 0, SCREEN_W, HUD_H);
+    }
 }
 
 // Left Toolbar
-void renderToolbar() {
-    lcd.fillRect(0, HUD_H, TOOLBAR_W, 480 - HUD_H, 0x10A2);
-    lcd.drawFastVLine(TOOLBAR_W - 1, HUD_H, 480 - HUD_H, 0x52AA);
-    lcd.setTextSize(1);
+void renderToolbar(bool present) {
+    LovyanGFX& g = canvas();
+    g.fillRect(0, HUD_H, TOOLBAR_W, VIEW_H, 0x10A2);
+    g.drawFastVLine(TOOLBAR_W - 1, HUD_H, VIEW_H, 0x52AA);
+    g.setTextSize(1);
 
     for (int i = 0; i < NUM_TOOLS; i++) {
         int by = HUD_H + (i * TOOL_BTN_H) + 2;
@@ -388,42 +420,93 @@ void renderToolbar() {
         uint16_t bg = isSel ? 0x2B85 : 0x18C3;
         uint16_t border = isSel ? 0xFFE0 : 0x4208;
 
-        lcd.fillRect(2, by, TOOLBAR_W - 4, TOOL_BTN_H - 2, bg);
-        lcd.drawRect(2, by, TOOLBAR_W - 4, TOOL_BTN_H - 2, border);
+        g.fillRect(2, by, TOOLBAR_W - 4, TOOL_BTN_H - 2, bg);
+        g.drawRect(2, by, TOOLBAR_W - 4, TOOL_BTN_H - 2, border);
 
-        // Tool Icon / Name
-        lcd.setTextColor(TOOLS[i].iconColor, bg);
-        lcd.setCursor(6, by + 3);
-        lcd.print(TOOLS[i].label);
+        // Color swatch indicator bar (matching P4 edition)
+        g.fillRect(5, by + 3, 5, TOOL_BTN_H - 8, TOOLS[i].iconColor);
+
+        // Tool Name (crisp ASCII)
+        g.setTextColor(TCOL_WHITE, bg);
+        g.setCursor(14, by + 4);
+        g.print(TOOLS[i].label);
 
         // Tool Cost
-        lcd.setTextColor(0x9CD3, bg);
-        lcd.setCursor(8, by + 14);
-        lcd.print(TOOLS[i].cost);
+        g.setTextColor(isSel ? 0xFFE0 : 0x9CD3, bg);
+        g.setCursor(14, by + 14);
+        g.print(TOOLS[i].cost);
+    }
+
+    if (present) {
+        presentRect(0, HUD_H, TOOLBAR_W, VIEW_H);
     }
 }
 
 // Main Viewport (676 x 444 px, 42 x 27 tiles of 16x16)
-void renderViewport() {
-    lcd.startWrite();
-    for (int vy = 0; vy < VIEW_TILES_Y; vy++) {
-        for (int vx = 0; vx < VIEW_TILES_X; vx++) {
-            int wx = camX + vx;
+// Renders into offscreen screenSprite + composites minimap & advisor toast -> single atomic push
+void renderViewport(bool present) {
+    if (screenSpriteReady) {
+        // 1. Fast PSRAM-to-PSRAM 16x16 tile copies
+        for (int vy = 0; vy < VIEW_TILES_Y; vy++) {
             int wy = camY + vy;
-
-            int px = VIEW_X + (vx * TILE_SZ);
             int py = VIEW_Y + (vy * TILE_SZ);
-
-            uint16_t tileRaw = engine.getTileRaw(wx, wy);
-            tileMgr.drawTile(lcd, px, py, tileRaw, unpoweredBlinkOn);
+            for (int vx = 0; vx < VIEW_TILES_X; vx++) {
+                int wx = camX + vx;
+                int px = VIEW_X + (vx * TILE_SZ);
+                tileMgr.drawTileFast(screenSprite, px, py, engine.getTileRaw(wx, wy), unpoweredBlinkOn);
+            }
         }
-    }
 
-    // Overlay dynamic sprites (PNG from PSRAM with per-frame procedural fallback)
-    spriteMgr.drawAllSprites(lcd, engine.getSprites(), engine.getMaxSprites(),
-                             camX, camY, VIEW_X, VIEW_Y,
-                             VIEW_TILES_X * TILE_SZ, VIEW_TILES_Y * TILE_SZ);
-    lcd.endWrite();
+        // Clear narrow 4px right / 12px bottom margins (so closing minimap leaves no sliver)
+        screenSprite.fillRect(VIEW_X + VIEW_TILES_X * TILE_SZ, VIEW_Y,
+                              VIEW_W - VIEW_TILES_X * TILE_SZ, VIEW_H, TCOL_BLACK);
+        screenSprite.fillRect(VIEW_X, VIEW_Y + VIEW_TILES_Y * TILE_SZ,
+                              VIEW_W, VIEW_H - VIEW_TILES_Y * TILE_SZ, TCOL_BLACK);
+
+        // 2. Overlay dynamic sprites onto offscreen screenSprite
+        spriteMgr.drawAllSprites(screenSprite, engine.getSprites(), engine.getMaxSprites(),
+                                 camX, camY, VIEW_X, VIEW_Y,
+                                 VIEW_TILES_X * TILE_SZ, VIEW_TILES_Y * TILE_SZ);
+
+        // 3. Optional brief advisor message toast at bottom-left of viewport (5s)
+        if (lastAdvisorMsg[0] != '\0' && (millis() - lastAdvisorMs < 5000)) {
+            int toastW = 300;
+            int toastY = SCREEN_H - 16;
+            screenSprite.fillRect(VIEW_X + 2, toastY, toastW, 14, 0x1082);
+            screenSprite.drawRect(VIEW_X + 2, toastY, toastW, 14, 0xFFE0);
+            screenSprite.setTextSize(1);
+            screenSprite.setTextColor(0xFFE0, 0x1082);
+            screenSprite.setCursor(VIEW_X + 6, toastY + 3);
+            char clipped[48];
+            snprintf(clipped, sizeof(clipped), "%.46s", lastAdvisorMsg);
+            screenSprite.print(clipped);
+        }
+
+        // 4. Composite minimap into screenSprite BEFORE presenting (zero flicker!)
+        if (showMinimap) {
+            renderMinimap(false, false);
+        }
+
+        if (present) {
+            presentRect(VIEW_X, VIEW_Y, VIEW_W, VIEW_H);
+        }
+    } else {
+        lcd.startWrite();
+        for (int vy = 0; vy < VIEW_TILES_Y; vy++) {
+            for (int vx = 0; vx < VIEW_TILES_X; vx++) {
+                int wx = camX + vx;
+                int wy = camY + vy;
+                int px = VIEW_X + (vx * TILE_SZ);
+                int py = VIEW_Y + (vy * TILE_SZ);
+                tileMgr.drawTile(lcd, px, py, engine.getTileRaw(wx, wy), unpoweredBlinkOn);
+            }
+        }
+        spriteMgr.drawAllSprites(lcd, engine.getSprites(), engine.getMaxSprites(),
+                                 camX, camY, VIEW_X, VIEW_Y,
+                                 VIEW_TILES_X * TILE_SZ, VIEW_TILES_Y * TILE_SZ);
+        lcd.endWrite();
+        if (showMinimap) renderMinimap(false, true);
+    }
 }
 
 // Allocate offscreen minimap sprites once in Octal PSRAM (~216 KB total)
@@ -629,8 +712,8 @@ static void rebuildMinimapBase() {
     minimapBaseDirty = false;
 }
 
-// Floating Full Minimap Window (Offscreen double-buffered pushSprite)
-void renderMinimap(bool forceRebuildBase = false) {
+// Floating Full Minimap Window (Offscreen double-buffered -> composited into screenSprite)
+void renderMinimap(bool forceRebuildBase, bool present) {
     if (!showMinimap) return;
     if (!ensureMinimapSprites()) return;
 
@@ -666,13 +749,21 @@ void renderMinimap(bool forceRebuildBase = false) {
     int boxY = MINIMAP_MAP_OY + (camY * 2);
     minimapSprite.drawRect(boxX, boxY, VIEW_TILES_X * 2, VIEW_TILES_Y * 2, TCOL_WHITE);
 
-    // Single atomic transfer to RGB framebuffer (eliminates scanline tearing & clear flicker)
-    minimapSprite.pushSprite(MINIMAP_X, MINIMAP_Y);
+    // Composite into offscreen screenSprite for zero-flicker display
+    if (screenSpriteReady) {
+        minimapSprite.pushSprite(&screenSprite, MINIMAP_X, MINIMAP_Y);
+        if (present) {
+            presentRect(MINIMAP_X, MINIMAP_Y, MINIMAP_W, MINIMAP_H);
+        }
+    } else {
+        minimapSprite.pushSprite(MINIMAP_X, MINIMAP_Y);
+    }
 }
 
 // Modal LOAD City File-Selection Dialog
 void renderLoadDialog() {
     if (!showLoadDialog) return;
+    LovyanGFX& g = canvas();
 
     int totalPages = (loadFileCount + LOAD_ROWS_PER_PAGE - 1) / LOAD_ROWS_PER_PAGE;
     if (totalPages < 1) totalPages = 1;
@@ -680,35 +771,35 @@ void renderLoadDialog() {
     if (loadPage < 0) loadPage = 0;
 
     // Dialog shadow & frame
-    lcd.fillRect(LOAD_DLG_X + 4, LOAD_DLG_Y + 4, LOAD_DLG_W, LOAD_DLG_H, 0x0000);
-    lcd.fillRect(LOAD_DLG_X, LOAD_DLG_Y, LOAD_DLG_W, LOAD_DLG_H, 0x0841);
-    lcd.drawRect(LOAD_DLG_X, LOAD_DLG_Y, LOAD_DLG_W, LOAD_DLG_H, TCOL_WHITE);
-    lcd.drawRect(LOAD_DLG_X + 1, LOAD_DLG_Y + 1, LOAD_DLG_W - 2, LOAD_DLG_H - 2, 0x52AA);
+    g.fillRect(LOAD_DLG_X + 4, LOAD_DLG_Y + 4, LOAD_DLG_W, LOAD_DLG_H, 0x0000);
+    g.fillRect(LOAD_DLG_X, LOAD_DLG_Y, LOAD_DLG_W, LOAD_DLG_H, 0x0841);
+    g.drawRect(LOAD_DLG_X, LOAD_DLG_Y, LOAD_DLG_W, LOAD_DLG_H, TCOL_WHITE);
+    g.drawRect(LOAD_DLG_X + 1, LOAD_DLG_Y + 1, LOAD_DLG_W - 2, LOAD_DLG_H - 2, 0x52AA);
 
     // Title Bar
-    lcd.fillRect(LOAD_DLG_X + 2, LOAD_DLG_Y + 2, LOAD_DLG_W - 4, LOAD_HDR_H - 2, 0x2965);
-    lcd.setTextSize(1);
-    lcd.setTextColor(TCOL_WHITE, 0x2965);
-    lcd.setCursor(LOAD_DLG_X + 10, LOAD_DLG_Y + 10);
-    lcd.printf("LOAD CITY (.cty) - %s (%d)", hasSDCard ? "SD" : "LittleFS", loadFileCount);
+    g.fillRect(LOAD_DLG_X + 2, LOAD_DLG_Y + 2, LOAD_DLG_W - 4, LOAD_HDR_H - 2, 0x2965);
+    g.setTextSize(1);
+    g.setTextColor(TCOL_WHITE, 0x2965);
+    g.setCursor(LOAD_DLG_X + 10, LOAD_DLG_Y + 10);
+    g.printf("LOAD CITY (.cty) - %s (%d)", hasSDCard ? "SD" : "LittleFS", loadFileCount);
 
     // Close [X] button
     int closeX = LOAD_DLG_X + LOAD_DLG_W - 28;
     int closeY = LOAD_DLG_Y + 4;
-    lcd.fillRect(closeX, closeY, 22, 20, 0xE945);
-    lcd.drawRect(closeX, closeY, 22, 20, TCOL_WHITE);
-    lcd.setTextColor(TCOL_WHITE, 0xE945);
-    lcd.setCursor(closeX + 8, closeY + 6);
-    lcd.print("X");
+    g.fillRect(closeX, closeY, 22, 20, 0xE945);
+    g.drawRect(closeX, closeY, 22, 20, TCOL_WHITE);
+    g.setTextColor(TCOL_WHITE, 0xE945);
+    g.setCursor(closeX + 8, closeY + 6);
+    g.print("X");
 
     // File List Area
     if (loadFileCount == 0) {
-        lcd.setTextColor(0xFD20, 0x0841);
-        lcd.setCursor(LOAD_DLG_X + 95, LOAD_LIST_Y + 95);
-        lcd.print("No .cty files found in / or /cities");
-        lcd.setTextColor(0x9CD3, 0x0841);
-        lcd.setCursor(LOAD_DLG_X + 115, LOAD_LIST_Y + 118);
-        lcd.print("Press SAVE first to create /city.cty");
+        g.setTextColor(0xFD20, 0x0841);
+        g.setCursor(LOAD_DLG_X + 95, LOAD_LIST_Y + 95);
+        g.print("No .cty files found in / or /cities");
+        g.setTextColor(0x9CD3, 0x0841);
+        g.setCursor(LOAD_DLG_X + 115, LOAD_LIST_Y + 118);
+        g.print("Press SAVE first to create /city.cty");
     } else {
         int startIdx = loadPage * LOAD_ROWS_PER_PAGE;
         for (int r = 0; r < LOAD_ROWS_PER_PAGE; r++) {
@@ -720,15 +811,13 @@ void renderLoadDialog() {
             uint16_t rowBg = isSel ? 0x2B85 : ((r & 1) ? 0x18C3 : 0x10A2);
             uint16_t rowBorder = isSel ? 0xFFE0 : 0x3186;
 
-            lcd.fillRect(LOAD_DLG_X + 8, ry, LOAD_DLG_W - 16, LOAD_ROW_H - 2, rowBg);
-            lcd.drawRect(LOAD_DLG_X + 8, ry, LOAD_DLG_W - 16, LOAD_ROW_H - 2, rowBorder);
+            g.fillRect(LOAD_DLG_X + 8, ry, LOAD_DLG_W - 16, LOAD_ROW_H - 2, rowBg);
+            g.drawRect(LOAD_DLG_X + 8, ry, LOAD_DLG_W - 16, LOAD_ROW_H - 2, rowBorder);
 
-            // File path label
-            lcd.setTextColor(isSel ? 0xFFE0 : TCOL_WHITE, rowBg);
-            lcd.setCursor(LOAD_DLG_X + 16, ry + 10);
-            lcd.print(loadFiles[idx].label);
+            g.setTextColor(isSel ? 0xFFE0 : TCOL_WHITE, rowBg);
+            g.setCursor(LOAD_DLG_X + 16, ry + 10);
+            g.print(loadFiles[idx].label);
 
-            // File size / format indicator on right
             const char* badge = "INVALID";
             uint16_t badgeCol = 0xF800;
             if (loadFiles[idx].size == CTY_FILE_SIZE) {
@@ -738,22 +827,22 @@ void renderLoadDialog() {
                 badge = "Mac .cty";
                 badgeCol = 0x4DDF;
             }
-            lcd.setTextColor(badgeCol, rowBg);
-            lcd.setCursor(LOAD_DLG_X + LOAD_DLG_W - 76, ry + 10);
-            lcd.print(badge);
+            g.setTextColor(badgeCol, rowBg);
+            g.setCursor(LOAD_DLG_X + LOAD_DLG_W - 76, ry + 10);
+            g.print(badge);
         }
     }
 
     // Footer separator
-    lcd.drawFastHLine(LOAD_DLG_X + 8, LOAD_FOOTER_Y - 8, LOAD_DLG_W - 16, 0x52AA);
+    g.drawFastHLine(LOAD_DLG_X + 8, LOAD_FOOTER_Y - 8, LOAD_DLG_W - 16, 0x52AA);
 
-    auto drawDlgBtn = [](int x, int y, int w, int h, const char* txt, uint16_t bg, uint16_t fg, uint16_t border) {
-        lcd.fillRect(x, y, w, h, bg);
-        lcd.drawRect(x, y, w, h, border);
-        lcd.setTextColor(fg, bg);
+    auto drawDlgBtn = [&](int x, int y, int w, int h, const char* txt, uint16_t bg, uint16_t fg, uint16_t border) {
+        g.fillRect(x, y, w, h, bg);
+        g.drawRect(x, y, w, h, border);
+        g.setTextColor(fg, bg);
         int txtW = (int)strlen(txt) * 6;
-        lcd.setCursor(x + (w - txtW) / 2, y + (h - 8) / 2);
-        lcd.print(txt);
+        g.setCursor(x + (w - txtW) / 2, y + (h - 8) / 2);
+        g.print(txt);
     };
 
     bool canPrev = (loadPage > 0);
@@ -761,9 +850,9 @@ void renderLoadDialog() {
     drawDlgBtn(LOAD_DLG_X + 8, LOAD_FOOTER_Y, 68, 30, "< PREV",
                canPrev ? 0x2965 : 0x18C3, canPrev ? TCOL_WHITE : 0x6B4D, canPrev ? 0x8410 : 0x3186);
 
-    lcd.setTextColor(TCOL_WHITE, 0x0841);
-    lcd.setCursor(LOAD_DLG_X + 84, LOAD_FOOTER_Y + 11);
-    lcd.printf("%d/%d", loadPage + 1, totalPages);
+    g.setTextColor(TCOL_WHITE, 0x0841);
+    g.setCursor(LOAD_DLG_X + 84, LOAD_FOOTER_Y + 11);
+    g.printf("%d/%d", loadPage + 1, totalPages);
 
     drawDlgBtn(LOAD_DLG_X + 116, LOAD_FOOTER_Y, 68, 30, "NEXT >",
                canNext ? 0x2965 : 0x18C3, canNext ? TCOL_WHITE : 0x6B4D, canNext ? 0x8410 : 0x3186);
@@ -773,6 +862,8 @@ void renderLoadDialog() {
     bool canLoad = (loadSelectedIdx >= 0 && loadSelectedIdx < loadFileCount && loadFiles[loadSelectedIdx].validSize);
     drawDlgBtn(LOAD_DLG_X + 384, LOAD_FOOTER_Y, 88, 30, "LOAD",
                canLoad ? 0x03E0 : 0x18C3, canLoad ? TCOL_WHITE : 0x6B4D, canLoad ? TCOL_WHITE : 0x3186);
+
+    presentRect(LOAD_DLG_X, LOAD_DLG_Y, LOAD_DLG_W + 4, LOAD_DLG_H + 4);
 }
 
 void openLoadDialog() {
@@ -783,10 +874,10 @@ void openLoadDialog() {
 
 void closeLoadDialog() {
     showLoadDialog = false;
-    renderHUD();
-    renderToolbar();
-    renderViewport();
-    if (showMinimap) renderMinimap();
+    renderHUD(false);
+    renderToolbar(false);
+    renderViewport(false);
+    presentRect(0, 0, SCREEN_W, SCREEN_H);
 }
 
 void handleLoadDialogTouch(uint16_t tx, uint16_t ty) {
@@ -858,15 +949,20 @@ void handleLoadDialogTouch(uint16_t tx, uint16_t ty) {
                 }
                 showLoadDialog = false;
                 minimapBaseDirty = true;
-                renderHUD();
-                renderToolbar();
-                renderViewport();
-                if (showMinimap) renderMinimap(true);
+                lastBuiltTileX = -1;
+                lastBuiltTileY = -1;
+                renderHUD(false);
+                renderToolbar(false);
+                renderViewport(false);
+                presentRect(0, 0, SCREEN_W, SCREEN_H);
 
-                lcd.fillRect(676, 5, 56, 26, ok ? 0x03E0 : 0xE945);
-                lcd.setTextColor(TCOL_WHITE);
-                lcd.setCursor(682, 14);
-                lcd.print(ok ? "LOADED" : "ERR");
+                LovyanGFX& g = canvas();
+                g.fillRect(676, 5, 56, 26, ok ? 0x03E0 : 0xE945);
+                g.setTextSize(1);
+                g.setTextColor(TCOL_WHITE, ok ? 0x03E0 : 0xE945);
+                g.setCursor(682, 14);
+                g.print(ok ? "LOADED" : "ERR");
+                presentRect(676, 5, 56, 26);
                 delay(200);
                 renderHUD();
             }
@@ -878,88 +974,88 @@ void handleLoadDialogTouch(uint16_t tx, uint16_t ty) {
 // Modal CITY BUDGET Dialog (Canonical Micropolis tax & road/fire/police funding)
 void renderBudgetDialog() {
     if (!showBudgetDialog) return;
+    LovyanGFX& g = canvas();
+    engine.previewBudget();
 
     const CityStats& s = engine.getStats();
     BudgetSummary b = engine.getBudgetSummary();
 
     // Shadow & frame
-    lcd.fillRect(BDG_DLG_X + 4, BDG_DLG_Y + 4, BDG_DLG_W, BDG_DLG_H, 0x0000);
-    lcd.fillRect(BDG_DLG_X, BDG_DLG_Y, BDG_DLG_W, BDG_DLG_H, 0x0841);
-    lcd.drawRect(BDG_DLG_X, BDG_DLG_Y, BDG_DLG_W, BDG_DLG_H, TCOL_WHITE);
-    lcd.drawRect(BDG_DLG_X + 1, BDG_DLG_Y + 1, BDG_DLG_W - 2, BDG_DLG_H - 2, 0x52AA);
+    g.fillRect(BDG_DLG_X + 4, BDG_DLG_Y + 4, BDG_DLG_W, BDG_DLG_H, 0x0000);
+    g.fillRect(BDG_DLG_X, BDG_DLG_Y, BDG_DLG_W, BDG_DLG_H, 0x0841);
+    g.drawRect(BDG_DLG_X, BDG_DLG_Y, BDG_DLG_W, BDG_DLG_H, TCOL_WHITE);
+    g.drawRect(BDG_DLG_X + 1, BDG_DLG_Y + 1, BDG_DLG_W - 2, BDG_DLG_H - 2, 0x52AA);
 
     // Header bar
-    lcd.fillRect(BDG_DLG_X + 2, BDG_DLG_Y + 2, BDG_DLG_W - 4, BDG_HDR_H - 2, 0x2965);
-    lcd.setTextSize(1);
-    lcd.setTextColor(TCOL_WHITE, 0x2965);
-    lcd.setCursor(BDG_DLG_X + 10, BDG_DLG_Y + 10);
-    lcd.printf("%s - %u", b.budgetPending ? "ANNUAL BUDGET REVIEW" : "CITY BUDGET", (unsigned)s.year);
+    g.fillRect(BDG_DLG_X + 2, BDG_DLG_Y + 2, BDG_DLG_W - 4, BDG_HDR_H - 2, 0x2965);
+    g.setTextSize(1);
+    g.setTextColor(TCOL_WHITE, 0x2965);
+    g.setCursor(BDG_DLG_X + 10, BDG_DLG_Y + 10);
+    g.printf("%s - %u", b.budgetPending ? "ANNUAL BUDGET REVIEW" : "CITY BUDGET", (unsigned)s.year);
 
     // Close [X] button
     int closeX = BDG_DLG_X + BDG_DLG_W - 28;
     int closeY = BDG_DLG_Y + 4;
-    lcd.fillRect(closeX, closeY, 22, 20, 0xE945);
-    lcd.drawRect(closeX, closeY, 22, 20, TCOL_WHITE);
-    lcd.setTextColor(TCOL_WHITE, 0xE945);
-    lcd.setCursor(closeX + 8, closeY + 6);
-    lcd.print("X");
+    g.fillRect(closeX, closeY, 22, 20, 0xE945);
+    g.drawRect(closeX, closeY, 22, 20, TCOL_WHITE);
+    g.setTextColor(TCOL_WHITE, 0xE945);
+    g.setCursor(closeX + 8, closeY + 6);
+    g.print("X");
 
-    auto drawBtn = [](int x, int y, int w, int h, const char* txt, uint16_t bg, uint16_t fg, uint16_t border) {
-        lcd.fillRect(x, y, w, h, bg);
-        lcd.drawRect(x, y, w, h, border);
-        lcd.setTextColor(fg, bg);
+    auto drawBtn = [&](int x, int y, int w, int h, const char* txt, uint16_t bg, uint16_t fg, uint16_t border) {
+        g.fillRect(x, y, w, h, bg);
+        g.drawRect(x, y, w, h, border);
+        g.setTextColor(fg, bg);
         int txtW = (int)strlen(txt) * 6;
-        lcd.setCursor(x + (w - txtW) / 2, y + (h - 8) / 2);
-        lcd.print(txt);
+        g.setCursor(x + (w - txtW) / 2, y + (h - 8) / 2);
+        g.print(txt);
     };
 
     // Tax Rate Row (0..20%)
-    lcd.fillRect(BDG_DLG_X + 10, BDG_TAX_Y, BDG_DLG_W - 20, 30, 0x18C3);
-    lcd.drawRect(BDG_DLG_X + 10, BDG_TAX_Y, BDG_DLG_W - 20, 30, 0x4208);
-    lcd.setTextColor(0xFFE0, 0x18C3);
-    lcd.setCursor(BDG_DLG_X + 20, BDG_TAX_Y + 11);
-    lcd.print("TAX RATE");
+    g.fillRect(BDG_DLG_X + 10, BDG_TAX_Y, BDG_DLG_W - 20, 30, 0x18C3);
+    g.drawRect(BDG_DLG_X + 10, BDG_TAX_Y, BDG_DLG_W - 20, 30, 0x4208);
+    g.setTextColor(0xFFE0, 0x18C3);
+    g.setCursor(BDG_DLG_X + 20, BDG_TAX_Y + 11);
+    g.print("TAX RATE");
 
     drawBtn(BDG_DLG_X + 130, BDG_TAX_Y + 3, 34, 24, "-", 0x2965, TCOL_WHITE, 0x8410);
-    lcd.setTextColor(TCOL_WHITE, 0x18C3);
-    lcd.setCursor(BDG_DLG_X + 174, BDG_TAX_Y + 11);
-    lcd.printf("%2d%%", (int)s.cityTax);
+    g.setTextColor(TCOL_WHITE, 0x18C3);
+    g.setCursor(BDG_DLG_X + 174, BDG_TAX_Y + 11);
+    g.printf("%2d%%", (int)s.cityTax);
     drawBtn(BDG_DLG_X + 206, BDG_TAX_Y + 3, 34, 24, "+", 0x2965, TCOL_WHITE, 0x8410);
 
-    lcd.setTextColor(0x5FE0, 0x18C3);
-    lcd.setCursor(BDG_DLG_X + 260, BDG_TAX_Y + 11);
-    lcd.printf("Est. Tax: +$%ld", (long)b.taxFund);
+    g.setTextColor(0x5FE0, 0x18C3);
+    g.setCursor(BDG_DLG_X + 260, BDG_TAX_Y + 11);
+    g.printf("Est. Tax: +$%ld", (long)b.taxFund);
 
     // Department Funding Rows (Road & Rail, Fire Dept, Police Dept)
     auto drawFundRow = [&](int ry, const char* label, int16_t pct, int32_t spend, int32_t req, uint16_t barCol) {
-        lcd.fillRect(BDG_DLG_X + 10, ry, BDG_DLG_W - 20, 32, 0x10A2);
-        lcd.drawRect(BDG_DLG_X + 10, ry, BDG_DLG_W - 20, 32, 0x3186);
+        g.fillRect(BDG_DLG_X + 10, ry, BDG_DLG_W - 20, 32, 0x10A2);
+        g.drawRect(BDG_DLG_X + 10, ry, BDG_DLG_W - 20, 32, 0x3186);
 
-        lcd.setTextColor(TCOL_WHITE, 0x10A2);
-        lcd.setCursor(BDG_DLG_X + 18, ry + 12);
-        lcd.print(label);
+        g.setTextColor(TCOL_WHITE, 0x10A2);
+        g.setCursor(BDG_DLG_X + 18, ry + 12);
+        g.print(label);
 
         drawBtn(BDG_DLG_X + 130, ry + 4, 34, 24, "-10", 0x2965, TCOL_WHITE, 0x8410);
-        lcd.setTextColor(0xFFE0, 0x10A2);
-        lcd.setCursor(BDG_DLG_X + 170, ry + 12);
-        lcd.printf("%3d%%", (int)pct);
+        g.setTextColor(0xFFE0, 0x10A2);
+        g.setCursor(BDG_DLG_X + 170, ry + 12);
+        g.printf("%3d%%", (int)pct);
         drawBtn(BDG_DLG_X + 206, ry + 4, 34, 24, "+10", 0x2965, TCOL_WHITE, 0x8410);
 
-        // Progress bar
         int barX = BDG_DLG_X + 250;
         int barY = ry + 10;
         int barW = 84;
-        lcd.fillRect(barX, barY, barW, 12, 0x18C3);
-        lcd.drawRect(barX, barY, barW, 12, 0x52AA);
+        g.fillRect(barX, barY, barW, 12, 0x18C3);
+        g.drawRect(barX, barY, barW, 12, 0x52AA);
         int fillW = ((int)pct * (barW - 2)) / 100;
         if (fillW > 0) {
-            lcd.fillRect(barX + 1, barY + 1, fillW, 10, barCol);
+            g.fillRect(barX + 1, barY + 1, fillW, 10, barCol);
         }
 
-        // Spend / Required text
-        lcd.setTextColor(0xDF1B, 0x10A2);
-        lcd.setCursor(BDG_DLG_X + 342, ry + 12);
-        lcd.printf("$%ld / $%ld", (long)spend, (long)req);
+        g.setTextColor(0xDF1B, 0x10A2);
+        g.setCursor(BDG_DLG_X + 342, ry + 12);
+        g.printf("$%ld / $%ld", (long)spend, (long)req);
     };
 
     drawFundRow(BDG_ROW0_Y, "ROADS & RAIL", s.roadPercent,   b.roadSpend,   b.roadFund,   0xFCA0);
@@ -971,37 +1067,36 @@ void renderBudgetDialog() {
     int32_t projectedFunds = s.totalFunds + b.cashFlow;
     if (projectedFunds < 0) projectedFunds = 0;
 
-    lcd.fillRect(BDG_DLG_X + 10, BDG_SUM_Y, BDG_DLG_W - 20, 100, 0x1082);
-    lcd.drawRect(BDG_DLG_X + 10, BDG_SUM_Y, BDG_DLG_W - 20, 100, 0x52AA);
+    g.fillRect(BDG_DLG_X + 10, BDG_SUM_Y, BDG_DLG_W - 20, 100, 0x1082);
+    g.drawRect(BDG_DLG_X + 10, BDG_SUM_Y, BDG_DLG_W - 20, 100, 0x52AA);
 
-    lcd.setTextColor(0x5FE0, 0x1082);
-    lcd.setCursor(BDG_DLG_X + 22, BDG_SUM_Y + 12);
-    lcd.printf("Tax Revenue  : +$%ld", (long)b.taxFund);
+    g.setTextColor(0x5FE0, 0x1082);
+    g.setCursor(BDG_DLG_X + 22, BDG_SUM_Y + 12);
+    g.printf("Tax Revenue  : +$%ld", (long)b.taxFund);
 
-    lcd.setTextColor(0xFD20, 0x1082);
-    lcd.setCursor(BDG_DLG_X + 22, BDG_SUM_Y + 32);
-    lcd.printf("Total Spend  : -$%ld", (long)totalSpend);
+    g.setTextColor(0xFD20, 0x1082);
+    g.setCursor(BDG_DLG_X + 22, BDG_SUM_Y + 32);
+    g.printf("Total Spend  : -$%ld", (long)totalSpend);
 
     uint16_t cfCol = (b.cashFlow >= 0) ? 0x5FE0 : 0xF800;
-    lcd.setTextColor(cfCol, 0x1082);
-    lcd.setCursor(BDG_DLG_X + 22, BDG_SUM_Y + 52);
-    lcd.printf("Cash Flow    : %s$%ld", (b.cashFlow >= 0) ? "+" : "-", (long)(b.cashFlow >= 0 ? b.cashFlow : -b.cashFlow));
+    g.setTextColor(cfCol, 0x1082);
+    g.setCursor(BDG_DLG_X + 22, BDG_SUM_Y + 52);
+    g.printf("Cash Flow    : %s$%ld", (b.cashFlow >= 0) ? "+" : "-", (long)(b.cashFlow >= 0 ? b.cashFlow : -b.cashFlow));
 
-    lcd.setTextColor(TCOL_WHITE, 0x1082);
-    lcd.setCursor(BDG_DLG_X + 22, BDG_SUM_Y + 76);
-    lcd.printf("Funds: $%ld   ->   Next Year: $%ld", (long)s.totalFunds, (long)projectedFunds);
+    g.setTextColor(TCOL_WHITE, 0x1082);
+    g.setCursor(BDG_DLG_X + 22, BDG_SUM_Y + 76);
+    g.printf("Funds: $%ld   ->   Next Year: $%ld", (long)s.totalFunds, (long)projectedFunds);
 
-    // Effectiveness summary on right side of summary box
-    lcd.setTextColor(0x9CD3, 0x1082);
-    lcd.setCursor(BDG_DLG_X + 290, BDG_SUM_Y + 12);
-    lcd.printf("Road Eff  : %d%%", (int)((b.roadEffect * 100) / 32));
-    lcd.setCursor(BDG_DLG_X + 290, BDG_SUM_Y + 32);
-    lcd.printf("Fire Eff  : %d%%", (int)(b.fireEffect / 10));
-    lcd.setCursor(BDG_DLG_X + 290, BDG_SUM_Y + 52);
-    lcd.printf("Police Eff: %d%%", (int)(b.policeEffect / 10));
+    g.setTextColor(0x9CD3, 0x1082);
+    g.setCursor(BDG_DLG_X + 290, BDG_SUM_Y + 12);
+    g.printf("Road Eff  : %d%%", (int)((b.roadEffect * 100) / 32));
+    g.setCursor(BDG_DLG_X + 290, BDG_SUM_Y + 32);
+    g.printf("Fire Eff  : %d%%", (int)(b.fireEffect / 10));
+    g.setCursor(BDG_DLG_X + 290, BDG_SUM_Y + 52);
+    g.printf("Police Eff: %d%%", (int)(b.policeEffect / 10));
 
     // Footer bar
-    lcd.drawFastHLine(BDG_DLG_X + 10, BDG_FTR_Y - 8, BDG_DLG_W - 20, 0x52AA);
+    g.drawFastHLine(BDG_DLG_X + 10, BDG_FTR_Y - 8, BDG_DLG_W - 20, 0x52AA);
 
     drawBtn(BDG_DLG_X + 10, BDG_FTR_Y, 152, 30,
             b.autoBudget ? "AUTO BUDGET: ON" : "AUTO BUDGET: OFF",
@@ -1010,6 +1105,8 @@ void renderBudgetDialog() {
     drawBtn(BDG_DLG_X + BDG_DLG_W - 120, BDG_FTR_Y, 110, 30,
             b.budgetPending ? "ACCEPT & GO" : "OK / CLOSE",
             0x03E0, TCOL_WHITE, TCOL_WHITE);
+
+    presentRect(BDG_DLG_X, BDG_DLG_Y, BDG_DLG_W + 4, BDG_DLG_H + 4);
 }
 
 void openBudgetDialog() {
@@ -1023,10 +1120,10 @@ void closeBudgetDialog() {
         engine.commitPendingBudget();
     }
     showBudgetDialog = false;
-    renderHUD();
-    renderToolbar();
-    renderViewport();
-    if (showMinimap) renderMinimap();
+    renderHUD(false);
+    renderToolbar(false);
+    renderViewport(false);
+    presentRect(0, 0, SCREEN_W, SCREEN_H);
 }
 
 void handleBudgetDialogTouch(uint16_t tx, uint16_t ty) {
@@ -1104,14 +1201,16 @@ void handleBudgetDialogTouch(uint16_t tx, uint16_t ty) {
 }
 
 // -----------------------------------------------------------------------------
-// PNG Screenshot Capture to MicroSD (Method A: LovyanGFX createPng)
+// PNG Screenshot Capture to MicroSD (Method A: LovyanGFX createPng from screenSprite)
 // -----------------------------------------------------------------------------
 static void showScreenshotBadge(const char* txt, uint16_t bg, uint16_t fg) {
-    lcd.fillRect(374, 8, 28, 18, bg);
-    lcd.setTextSize(1);
-    lcd.setTextColor(fg, bg);
-    lcd.setCursor(379, 12);
-    lcd.print(txt);
+    LovyanGFX& g = canvas();
+    g.fillRect(374, 8, 28, 18, bg);
+    g.setTextSize(1);
+    g.setTextColor(fg, bg);
+    g.setCursor(379, 12);
+    g.print(txt);
+    presentRect(374, 8, 28, 18);
 }
 
 static bool saveScreenshotToSD() {
@@ -1148,14 +1247,15 @@ static bool saveScreenshotToSD() {
         return false;
     }
 
-    // Capture full 800x480 framebuffer BEFORE drawing status feedback onto HUD
+    // Capture full 800x480 clean backbuffer BEFORE drawing status feedback onto HUD
     uint32_t t0 = millis();
     size_t pngLen = 0;
-    uint8_t* pngData = (uint8_t*)lcd.createPng(&pngLen, 0, 0, lcd.width(), lcd.height());
+    uint8_t* pngData = screenSpriteReady
+        ? (uint8_t*)screenSprite.createPng(&pngLen, 0, 0, SCREEN_W, SCREEN_H)
+        : (uint8_t*)lcd.createPng(&pngLen, 0, 0, lcd.width(), lcd.height());
     if (!pngData || pngLen == 0) {
-        Serial.println("[Screenshot] lcd.createPng() failed (insufficient PSRAM/heap).");
+        Serial.println("[Screenshot] createPng() failed (insufficient PSRAM/heap).");
         if (pngData) {
-            //releaseCreatedPng(lcd, pngData, 0);
             free(pngData);
         }
         showScreenshotBadge("ERR", 0xE945, TCOL_WHITE);
@@ -1172,7 +1272,7 @@ static bool saveScreenshotToSD() {
         size_t written = 0;
         while (written < pngLen) {
             size_t chunk = pngLen - written;
-            if (chunk > 4096) chunk = 4096;
+            if (chunk > 8192) chunk = 8192;
             size_t n = file.write(pngData + written, chunk);
             if (n == 0) break;
             written += n;
@@ -1181,9 +1281,7 @@ static bool saveScreenshotToSD() {
         ok = (written == pngLen);
     }
 
-    //releaseCreatedPng(lcd, pngData, 0);
-    lcd.releasePngMemory();
-    
+    free(pngData);
 
     uint32_t elapsed = millis() - t0;
     if (ok) {
@@ -1247,13 +1345,9 @@ void handleTouch() {
             // MAP toggle button
             else if (tx >= 502 && tx <= 554) {
                 showMinimap = !showMinimap;
+                minimapBaseDirty = true;
                 renderHUD();
-                if (showMinimap) {
-                    minimapBaseDirty = true;
-                    renderMinimap(true);
-                } else {
-                    renderViewport();
-                }
+                renderViewport();
             }
             // SPEED toggle button
             else if (tx >= 558 && tx <= 614) {
@@ -1264,11 +1358,14 @@ void handleTouch() {
             }
             // SAVE button
             else if (tx >= 618 && tx <= 672) {
-                bool ok = hasSDCard ? engine.saveCity(SD, "/city.cty") : engine.saveCity(LittleFS, "/city.cty");
-                lcd.fillRect(618, 5, 54, 26, ok ? 0x03E0 : 0xE945);
-                lcd.setTextColor(TCOL_WHITE);
-                lcd.setCursor(624, 14);
-                lcd.print(ok ? "SAVED" : "ERR");
+                bool ok = engine.saveCity(getActiveFS(), "/city.cty");
+                LovyanGFX& g = canvas();
+                g.fillRect(618, 5, 54, 26, ok ? 0x03E0 : 0xE945);
+                g.setTextSize(1);
+                g.setTextColor(TCOL_WHITE, ok ? 0x03E0 : 0xE945);
+                g.setCursor(624, 14);
+                g.print(ok ? "SAVED" : "ERR");
+                presentRect(618, 5, 54, 26);
                 delay(200);
                 renderHUD();
             }
@@ -1282,15 +1379,17 @@ void handleTouch() {
                 if (undone) {
                     lastBuiltTileX = -1;
                     lastBuiltTileY = -1;
-                    lcd.fillRect(736, 5, 58, 26, 0x03E0);
-                    lcd.setTextColor(TCOL_WHITE);
-                    lcd.setCursor(742, 14);
-                    lcd.print("UNDONE");
+                    LovyanGFX& g = canvas();
+                    g.fillRect(736, 5, 58, 26, 0x03E0);
+                    g.setTextSize(1);
+                    g.setTextColor(TCOL_WHITE, 0x03E0);
+                    g.setCursor(742, 14);
+                    g.print("UNDONE");
+                    presentRect(736, 5, 58, 26);
                     delay(150);
                     minimapBaseDirty = true;
                     renderHUD();
                     renderViewport();
-                    if (showMinimap) renderMinimap(true);
                 }
             }
         }
@@ -1378,7 +1477,6 @@ void handleTouch() {
                 camX = constrain(relX - (VIEW_TILES_X / 2), 0, WORLD_X - VIEW_TILES_X);
                 camY = constrain(relY - (VIEW_TILES_Y / 2), 0, WORLD_Y - VIEW_TILES_Y);
                 renderViewport();
-                renderMinimap();
             }
             isTouching = true;
             return;
@@ -1401,7 +1499,6 @@ void handleTouch() {
                     prevTouchX = tx;
                     prevTouchY = ty;
                     renderViewport();
-                    if (showMinimap) renderMinimap();
                 }
             } else {
                 prevTouchX = tx;
@@ -1439,7 +1536,6 @@ void handleTouch() {
                         minimapBaseDirty = true;
                         renderHUD();
                         renderViewport();
-                        if (showMinimap) renderMinimap(true);
                     }
                 }
             }
@@ -1460,6 +1556,9 @@ static void onCityMessage(MessageNumber mesgNum, int16_t x, int16_t y,
     const CityStats& s = engine.getStats();
     const char* text = MicropolisEngine::getMessageText(mesgNum);
     (void)picture;
+
+    snprintf(lastAdvisorMsg, sizeof(lastAdvisorMsg), "%s", text);
+    lastAdvisorMs = millis();
 
     if (x >= 0 && y >= 0) {
         Serial.printf("[Micropolis %u %s] (#%d)%s %s @(%d,%d)\n",
@@ -1502,20 +1601,26 @@ void setup() {
     lcd.setCursor(260, 255);
     lcd.print("Initializing Engine & PSRAM...");
 
-    // Initialize Storage
+    // Initialize Storage (mount both MicroSD and LittleFS so LittleFS fallback always works)
     spiSD.begin(12, 13, 11, 10); // SCK=12, MISO=13, MOSI=11, CS=10
     if (SD.begin(10, spiSD, 20000000)) {
         hasSDCard = true;
         Serial.println("[Storage] MicroSD Card Mounted");
     } else {
-        LittleFS.begin(true);
+        hasSDCard = false;
+        Serial.println("[Storage] MicroSD not mounted. Falling back to LittleFS.");
+    }
+    if (LittleFS.begin(true)) {
         Serial.println("[Storage] LittleFS Mounted (Internal Flash)");
+    } else {
+        Serial.println("[Storage] LittleFS Mount Failed");
     }
 
-    // Load tiles.png into Octal PSRAM
+    // Load tiles.png into Octal PSRAM (unified fs::FS* API matching P4 edition)
+    fs::FS* sdPtr = hasSDCard ? (fs::FS*)&SD : nullptr;
     lcd.setCursor(240, 280);
     lcd.print("Loading tiles.png...");
-    bool tilesOk = tileMgr.init(lcd, hasSDCard);
+    bool tilesOk = tileMgr.init(lcd, sdPtr);
     if (tilesOk) {
         Serial.println("[Tiles] tiles.png loaded successfully into PSRAM!");
     } else {
@@ -1525,12 +1630,15 @@ void setup() {
     // Load sprites.png (or /sprites/obj*-*.png) into Octal PSRAM
     lcd.setCursor(240, 300);
     lcd.print("Loading sprites.png...");
-    bool spritesOk = spriteMgr.init(lcd, hasSDCard);
+    bool spritesOk = spriteMgr.init(lcd, sdPtr);
     if (spritesOk) {
         Serial.printf("[Sprites] Loaded %d PNG frames into PSRAM!\n", spriteMgr.getLoadedFrameCount());
     } else {
         Serial.println("[Sprites] Using procedural sprite renderer fallback.");
     }
+
+    // Allocate Plan B 800x480 full-screen offscreen PSRAM backbuffer (768 KB)
+    ensureScreenSprite();
 
     // Register Serial message handler & initialize Simulation Engine with hardware RNG seed
     engine.setMessageCallback(onCityMessage);
@@ -1539,10 +1647,15 @@ void setup() {
     delay(800);
     lcd.fillScreen(TCOL_BLACK);
 
-    // Initial Full Render
-    renderHUD();
-    renderToolbar();
-    renderViewport();
+    // Initial Full Render into screenSprite -> Single Atomic Blit
+    renderHUD(false);
+    renderToolbar(false);
+    renderViewport(false);
+    presentRect(0, 0, SCREEN_W, SCREEN_H);
+
+    Serial.printf("[Micropolis] Ready! Free PSRAM: %u KB, View: %dx%d tiles (Backbuffer=%s)\n",
+                  (unsigned)(ESP.getFreePsram() / 1024), VIEW_TILES_X, VIEW_TILES_Y,
+                  screenSpriteReady ? "ON" : "DIRECT");
 }
 
 void loop() {
@@ -1617,16 +1730,12 @@ void loop() {
         renderHUD();
         if (!isTouching) {
             renderViewport();
-            if (showMinimap) renderMinimap();
         }
     } else if ((spritesMoved || blinkChanged) && !isTouching) {
         if (blinkChanged && engine.getStats().powerShortage) {
             renderHUD();
         }
         renderViewport();
-        if (showMinimap) {
-            renderMinimap();
-        }
     }
 
     delay(10); // ~100 Hz touch sampling

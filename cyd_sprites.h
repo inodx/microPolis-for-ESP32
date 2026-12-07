@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdint.h>
-#include <LovyanGFX.hpp>
+#include "gfx_compat.h"
 #include "micropolis_defs.h"
 #include "cyd_tiles.h"
 
@@ -57,7 +57,7 @@ static inline void spriteDir8Vec(uint8_t dir8, int& fx, int& fy) {
 // -----------------------------------------------------------------------------
 // 1. Train (32x32, frames 1..5)
 // -----------------------------------------------------------------------------
-inline void drawTrainSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) {
+inline void drawTrainSprite(LovyanGFX& gfx, int cx, int cy, const SimSprite& s) {
     if (s.frame == 5) return; // Hidden in tunnel/underpass
 
     if (s.frame == 1) {
@@ -107,7 +107,7 @@ inline void drawTrainSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s
 // -----------------------------------------------------------------------------
 // 8. Bus (32x32, frames 1..5)
 // -----------------------------------------------------------------------------
-inline void drawBusSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) {
+inline void drawBusSprite(LovyanGFX& gfx, int cx, int cy, const SimSprite& s) {
     if (s.frame == 5) return;
 
     if (s.frame == 1) {
@@ -137,7 +137,7 @@ inline void drawBusSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) 
 // -----------------------------------------------------------------------------
 // 2. Helicopter (32x32, 8 directions + spinning main rotor)
 // -----------------------------------------------------------------------------
-inline void drawCopterSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) {
+inline void drawCopterSprite(LovyanGFX& gfx, int cx, int cy, const SimSprite& s) {
     int fx, fy;
     spriteDir8Vec(s.frame, fx, fy);
 
@@ -171,7 +171,7 @@ inline void drawCopterSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& 
 // -----------------------------------------------------------------------------
 // 3. Airplane (48x48, frames 1..8 cruise + 9..11 takeoff climb)
 // -----------------------------------------------------------------------------
-inline void drawAirplaneSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) {
+inline void drawAirplaneSprite(LovyanGFX& gfx, int cx, int cy, const SimSprite& s) {
     uint8_t dir8 = (s.frame >= 1 && s.frame <= 8) ? s.frame : 3;
     int fx, fy;
     spriteDir8Vec(dir8, fx, fy);
@@ -227,7 +227,7 @@ inline void drawAirplaneSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite
 // -----------------------------------------------------------------------------
 // 4. Cargo Ship (48x48, 8 directions + animated wake)
 // -----------------------------------------------------------------------------
-inline void drawShipSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) {
+inline void drawShipSprite(LovyanGFX& gfx, int cx, int cy, const SimSprite& s) {
     uint8_t dir8 = (s.frame >= 1 && s.frame <= 8) ? s.frame : 5;
     int fx, fy;
     spriteDir8Vec(dir8, fx, fy);
@@ -280,7 +280,7 @@ inline void drawShipSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s)
 // -----------------------------------------------------------------------------
 // 5. Monster / Godzilla (48x48, frames 1..16: 4 dirs x 3 walk + 4 roar frames)
 // -----------------------------------------------------------------------------
-inline void drawMonsterSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) {
+inline void drawMonsterSprite(LovyanGFX& gfx, int cx, int cy, const SimSprite& s) {
     bool isRoar = (s.frame >= 13 && s.frame <= 16);
     int dir = isRoar ? (s.frame - 13) : ((s.frame - 1) / 3);
     int walk = isRoar ? 1 : ((s.frame - 1) % 3);
@@ -348,7 +348,7 @@ inline void drawMonsterSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite&
 // -----------------------------------------------------------------------------
 // 6. Tornado (48x48, 3-frame spinning funnel + orbiting debris)
 // -----------------------------------------------------------------------------
-inline void drawTornadoSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) {
+inline void drawTornadoSprite(LovyanGFX& gfx, int cx, int cy, const SimSprite& s) {
     int f = (s.frame >= 1 && s.frame <= 3) ? (s.frame - 1) : 0;
     int wobble[3] = { -3, 0, 3 };
 
@@ -376,7 +376,7 @@ inline void drawTornadoSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite&
 // -----------------------------------------------------------------------------
 // 7. Explosion (48x48, 6-frame blast & smoke sequence)
 // -----------------------------------------------------------------------------
-inline void drawExplosionSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) {
+inline void drawExplosionSprite(LovyanGFX& gfx, int cx, int cy, const SimSprite& s) {
     switch (s.frame) {
         case 1:
             // Initial blinding flash
@@ -437,7 +437,7 @@ inline void drawExplosionSprite(LGFX_Device& gfx, int cx, int cy, const SimSprit
 // -----------------------------------------------------------------------------
 // Single Procedural Sprite Dispatcher (used directly or as SpriteManager fallback)
 // -----------------------------------------------------------------------------
-inline void drawProceduralSprite(LGFX_Device& gfx, int cx, int cy, const SimSprite& s) {
+inline void drawProceduralSprite(LovyanGFX& gfx, int cx, int cy, const SimSprite& s) {
     switch (s.type) {
         case SPRITE_TRAIN:      drawTrainSprite(gfx, cx, cy, s);     break;
         case SPRITE_HELICOPTER: drawCopterSprite(gfx, cx, cy, s);    break;
@@ -454,7 +454,7 @@ inline void drawProceduralSprite(LGFX_Device& gfx, int cx, int cy, const SimSpri
 // -----------------------------------------------------------------------------
 // Master Sprite Overlay Renderer (clipped cleanly to viewport rectangle)
 // -----------------------------------------------------------------------------
-inline void renderAllSprites(LGFX_Device& gfx,
+inline void renderAllSprites(LovyanGFX& gfx,
                              const SimSprite* sprites,
                              int maxSprites,
                              int16_t camX, int16_t camY,

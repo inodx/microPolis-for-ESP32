@@ -1,9 +1,11 @@
 #pragma once
 
 #include <stdint.h>
-#include <LovyanGFX.hpp>
+#include "gfx_compat.h"
 #include <FS.h>
+#ifndef TARGET_M5_POEP4
 #include <SD.h>
+#endif
 #include <LittleFS.h>
 #include "micropolis_defs.h"
 #include "cyd_tiles.h"
@@ -57,9 +59,9 @@ public:
     }
 
     // -------------------------------------------------------------------------
-    // Load tiles.png into Octal PSRAM
+    // Load tiles.png into PSRAM
     // -------------------------------------------------------------------------
-    bool load(LGFX_Device& gfx, fs::FS& fs, const char* path) {
+    bool load(LovyanGFX& gfx, fs::FS& fs, const char* path) {
         unload();
 
         uint32_t pngW = 0, pngH = 0;
@@ -70,7 +72,7 @@ public:
 
         Serial.printf("[TileManager] Found %s (%u x %u px)\n", path, (unsigned)pngW, (unsigned)pngH);
 
-        // Create 16-bit RGB565 Sprite in ESP32-S3 Octal PSRAM
+        // Create 16-bit RGB565 Sprite in PSRAM
         tileSheet = new LGFX_Sprite(&gfx);
         tileSheet->setPsram(true);
         tileSheet->setColorDepth(16);
@@ -98,10 +100,10 @@ public:
         return isLoaded;
     }
 
-    // Attempt loading from MicroSD first, then LittleFS
-    bool init(LGFX_Device& gfx, bool hasSD) {
-        if (hasSD && SD.exists("/tiles.png")) {
-            if (load(gfx, SD, "/tiles.png")) return true;
+    // Attempt loading from provided MicroSD FS first, then LittleFS
+    bool init(LovyanGFX& gfx, fs::FS* sdFs) {
+        if (sdFs && sdFs->exists("/tiles.png")) {
+            if (load(gfx, *sdFs, "/tiles.png")) return true;
         }
         if (LittleFS.exists("/tiles.png")) {
             if (load(gfx, LittleFS, "/tiles.png")) return true;
@@ -110,12 +112,19 @@ public:
         return false;
     }
 
+#ifndef TARGET_M5_POEP4
+    // Backward-compatible overload for ESP32-S3 SPI SD
+    bool init(LovyanGFX& gfx, bool hasSD) {
+        return init(gfx, hasSD ? (fs::FS*)&SD : nullptr);
+    }
+#endif
+
     bool hasTileSheet() const { return isLoaded; }
 
     // -------------------------------------------------------------------------
     // Render Single 16x16 Tile (with canonical Micropolis LIGHTNINGBOLT blink)
     // -------------------------------------------------------------------------
-    inline void drawTile(LGFX_Device& gfx, int dstX, int dstY, uint16_t tileRaw, bool blinkUnpowered = false) {
+    inline void drawTile(LovyanGFX& gfx, int dstX, int dstY, uint16_t tileRaw, bool blinkUnpowered = false) {
         bool showLightning = blinkUnpowered && (tileRaw & ZONEBIT) && !(tileRaw & PWRBIT);
         if (!isLoaded || !sheetBuf) {
             // Procedural fallback
@@ -137,7 +146,7 @@ public:
         int srcX = col * 16;
         int srcY = row * 16;
 
-        // Copy 16 rows from PSRAM buffer to tileBuffer and push via RGB bus
+        // Copy 16 rows from PSRAM buffer to tileBuffer and push via display bus
         static uint16_t tilePixelBuf[16 * 16];
         for (int r = 0; r < 16; r++) {
             const uint16_t* srcRow = sheetBuf + (srcY + r) * sheetWidth + srcX;
@@ -145,6 +154,37 @@ public:
         }
 
         gfx.pushImage(dstX, dstY, 16, 16, tilePixelBuf);
+    }
+
+    // -------------------------------------------------------------------------
+    // Direct PSRAM-to-PSRAM 16x16 Tile Copy into a 16-bit Offscreen LGFX_Sprite
+    // Ideal for high-resolution 1920x1080 (7,040 tiles/frame) on ESP32-P4
+    // -------------------------------------------------------------------------
+    inline void drawTileFast(LGFX_Sprite& dst, int dstX, int dstY, uint16_t tileRaw, bool blinkUnpowered = false) {
+        bool showLightning = blinkUnpowered && (tileRaw & ZONEBIT) && !(tileRaw & PWRBIT);
+        uint16_t* dstBuf = (uint16_t*)dst.getBuffer();
+        if (!isLoaded || !sheetBuf || !dstBuf) {
+            drawTile16(dst, dstX, dstY, showLightning ? (uint16_t)LIGHTNINGBOLT : tileRaw);
+            return;
+        }
+
+        uint16_t tid = showLightning ? (uint16_t)LIGHTNINGBOLT : (uint16_t)(tileRaw & TILE_MASK);
+        int col = tid % sheetCols;
+        int row = tid / sheetCols;
+        int dstW = dst.width();
+        int dstH = dst.height();
+        if (row >= sheetRows || dstX < 0 || dstY < 0 || dstX + 16 > dstW || dstY + 16 > dstH) {
+            drawTile16(dst, dstX, dstY, showLightning ? (uint16_t)LIGHTNINGBOLT : tileRaw);
+            return;
+        }
+
+        int srcX = col * 16;
+        int srcY = row * 16;
+        for (int r = 0; r < 16; r++) {
+            const uint16_t* srcRow = sheetBuf + (srcY + r) * sheetWidth + srcX;
+            uint16_t*       dstRow = dstBuf + (dstY + r) * dstW + dstX;
+            memcpy(dstRow, srcRow, 16 * sizeof(uint16_t));
+        }
     }
 
 private:

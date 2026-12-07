@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdint.h>
-#include <LovyanGFX.hpp>
+#include "gfx_compat.h"
 #include "micropolis_defs.h"
 
 // =============================================================================
@@ -44,7 +44,7 @@
 // -----------------------------------------------------------------------------
 // 16x16 Procedural Tile Renderer Fallback
 // -----------------------------------------------------------------------------
-inline void drawTile16(LGFX_Device& gfx, int px, int py, uint16_t tileRaw) {
+inline void drawTile16(LovyanGFX& gfx, int px, int py, uint16_t tileRaw) {
     uint16_t tid = tileRaw & TILE_MASK;
     bool powered = (tileRaw & PWRBIT) != 0;
     bool isZoneCtr = (tileRaw & ZONEBIT) != 0;

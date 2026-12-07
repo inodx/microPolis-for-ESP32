@@ -80,17 +80,6 @@ static bool readBE16Array(fs::File& file, uint16_t* dst, size_t count) {
     return true;
 }
 
-static int16_t computeOverlayAverage(const uint8_t mem[SUB_Y + 1][SUB_X + 1]) {
-    uint32_t sum = 0;
-    const uint32_t total = (uint32_t)(SUB_Y + 1) * (uint32_t)(SUB_X + 1);
-    for (int y = 0; y <= SUB_Y; y++) {
-        for (int x = 0; x <= SUB_X; x++) {
-            sum += mem[y][x];
-        }
-    }
-    return (int16_t)(sum / total);
-}
-
 bool MicropolisEngine::saveCity(fs::FS& fs, const char* path) {
     fs::File file = fs.open(path, FILE_WRITE);
     if (!file) return false;
@@ -109,7 +98,7 @@ bool MicropolisEngine::saveCity(fs::FS& fs, const char* path) {
     int32_t ctyCityTime  = yearsElapsed * 48 + (int32_t)(stats.month % 12) * 4 + (int32_t)((stats.cityTime & 15) / 4);
     setMiscBE32(miscHis, 8, ctyCityTime);
 
-    miscHis[12] = computeOverlayAverage(landValueMem);
+    miscHis[12] = landValueAverage;
     miscHis[13] = crimeAverage;
     miscHis[14] = pollutionAverage;
     miscHis[16] = stats.cityClass;
