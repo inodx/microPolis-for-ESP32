@@ -11,9 +11,10 @@ https://github.com/simhacker/micropolis
 
 # ビルド及びインストール
 - コードを展開後、IDEで読み込み
-- ボードを選択 ESP32-8048S043の場合はESP32S3 dev Module（
-- - OPI PSRAMを選択（ビットマップ展開するので必要です）
--   M5UnitPoeP4+display outの場合はM5UnitPoeP4（micropolisesp32p4.cppをmicropolisesp32.inoリネーム）
+- ボードを選択 ESP32-8048S043の場合はESP32S3 dev Module
+- - OPI PSRAMを選択（ビットマップ展開するので必要です
+- M5UnitPoeP4+display outの場合はM5UnitPoeP4
+-   micropolisesp32p4.cppをmicropolisesp32.inoリネーム
 - SDカードのルートに二つのPNGファイルをコピー（ファイル読めなくても内蔵のプロシージャルタイルで表示あり）
 - IDEからコンパイル＆転送
 
