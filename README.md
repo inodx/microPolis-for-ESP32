@@ -4,14 +4,14 @@
 https://github.com/simhacker/micropolis
 を参考にESP32向けに作成しています。コードは基本AIです。
 操作はタッチパネル、解像度の高いディスプレイがあれば
-移植は可能と思いますが、現状CYD ESP32-8048S043のみターゲットです
-画面周りはLovyanGFXです。オリジナルの動作をAIに解析可能な
-かぎり再現しています。
+移植は可能と思いますが、現状CYD ESP32-8048S043とM5UnitPoeP4+display outターゲットです
+画面周りはLovyanGFXです。オリジナルの動作をAIに解析可能なかぎり再現しています。
 
 # ビルド及びインストール
 - コードを展開後、IDEで読み込み
-- ボードを選択（ESP32-8048S043の場合はESP32S3 dev Moduke)
-- OPI PSRAMを選択（ビットマップ展開するので必要です）
+- ボードを選択 ESP32-8048S043の場合はESP32S3 dev Module（
+- - OPI PSRAMを選択（ビットマップ展開するので必要です）
+-   M5UnitPoeP4+display outの場合はM5UnitPoeP4（micropolisesp32p4.cppをmicropolisesp32.inoリネーム）
 - SDカードのルートに二つのPNGファイルをコピー（ファイル読めなくても内蔵のプロシージャルタイルで表示あり）
 - IDEからコンパイル＆転送
 
